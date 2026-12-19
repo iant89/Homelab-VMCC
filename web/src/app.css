@@ -1,0 +1,36 @@
+/* App-specific layout only; everything visual comes from @enterprise-ui/react tokens. */
+html, body, #root { height: 100%; margin: 0; }
+.mono { font-family: var(--eui-font-family-mono); font-size: var(--eui-font-size-sm); }
+.muted { color: var(--eui-color-text-secondary); }
+.foot { font-size: var(--eui-font-size-sm); margin-top: var(--eui-space-3); }
+.section-title { font-size: var(--eui-font-size-lg, 1.125rem); margin: var(--eui-space-5) 0 var(--eui-space-3); }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--eui-space-3); margin-block-end: var(--eui-space-4); }
+.metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: var(--eui-space-3); }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: var(--eui-space-4); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: var(--eui-space-4); }
+.vm-card-stats { display: flex; gap: var(--eui-space-4); font-size: var(--eui-font-size-sm); }
+.filters { display: flex; flex-wrap: wrap; gap: var(--eui-space-2); align-items: center; margin-block: var(--eui-space-4); }
+.filters > * { flex: 0 1 11rem; min-inline-size: 9rem; }
+.filters > .search { flex: 1 1 18rem; min-inline-size: 14rem; }
+.filters > label:has(input[role='switch']), .filters > button { flex: 0 0 auto; }
+.loading { display: flex; padding-block: var(--eui-space-4); }
+
+.groups { display: flex; flex-direction: column; gap: var(--eui-space-5); }
+.group-title { font-size: var(--eui-font-size-md, 1rem); margin: 0 0 var(--eui-space-2); }
+.svc-cell .unit { color: var(--eui-color-text-secondary); }
+.svc-cell .desc { color: var(--eui-color-text-secondary); font-size: var(--eui-font-size-sm); max-inline-size: 32rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tags { display: flex; flex-wrap: wrap; gap: var(--eui-space-1); margin-block-start: var(--eui-space-1); }
+.stale-note { color: var(--eui-color-warning-text); font-size: var(--eui-font-size-sm); }
+
+.form-stack { display: flex; flex-direction: column; gap: var(--eui-space-4); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--eui-space-3) var(--eui-space-4); }
+.tpl-list { display: flex; flex-direction: column; gap: var(--eui-space-2); margin-block: var(--eui-space-3); }
+.tpl { display: grid; grid-template-columns: 1.4fr 1fr 7rem 1fr 6rem 1fr auto; gap: var(--eui-space-2); align-items: center; }
+
+.term-tabbar { display: flex; align-items: center; justify-content: space-between; gap: var(--eui-space-3); flex-wrap: wrap; }
+.term-host { background: #0b0f14; border: var(--eui-border-width) solid var(--eui-color-border-subtle); border-radius: var(--eui-radius-md); padding: var(--eui-space-2); min-block-size: 24rem; height: calc(100vh - 20rem); }
+
+@media (max-width: 899.98px) { .tpl { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 599.98px) { .grid2 { grid-template-columns: 1fr; } }
+.log-lines { inline-size: 9rem; }
