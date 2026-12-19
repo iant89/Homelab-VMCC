@@ -29,6 +29,12 @@ Env: `PORT` (4000), `HOST` (0.0.0.0), `VMCC_DATA_DIR`, `VMCC_DEMO=1`, `VMCC_ALLO
 
 > The API has no login of its own. It listens on all network interfaces by default so container platforms and external health checks can reach it. Restrict access with a firewall or an authenticating reverse proxy before exposing it publicly. Mutating requests and terminal WebSockets are same-origin checked.
 
+## Proxmox VE
+
+Add a Proxmox VE API endpoint from the **Proxmox** navigation page using a dedicated API token ID (`user@realm!tokenid`) and secret. The integration inventories QEMU VMs and LXC containers and supports start, graceful shutdown, and reboot. Use least-privilege Proxmox ACLs (guest inventory plus VM power-management permissions). API token secrets are stored locally in `data/proxmox.json` with owner-only file permissions and are never returned by the API. Disable TLS verification only for a trusted Proxmox server with a self-signed certificate.
+
+Proxmox inventory and lifecycle controls are separate from **Virtual Machines**: add guests there as SSH hosts to discover systemd services and use terminals inside the guest. Proxmox API integration does not replace or automatically configure SSH access.
+
 ## Services feature
 
 | Area | Implementation |

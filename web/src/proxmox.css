@@ -1,0 +1,5 @@
+.section-gap { margin-block-start: var(--eui-space-4); }
+.row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--eui-space-2); }
+.proxmox-guests { display: flex; flex-direction: column; margin-block-start: var(--eui-space-3); }
+.proxmox-guest { display: flex; justify-content: space-between; align-items: center; gap: var(--eui-space-3); padding-block: var(--eui-space-3); border-top: var(--eui-border-width) solid var(--eui-color-border-subtle); }
+@media (max-width: 599.98px) { .proxmox-guest { align-items: flex-start; flex-direction: column; } }

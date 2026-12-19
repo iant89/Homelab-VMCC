@@ -6,12 +6,14 @@ import { ServiceDetailPage } from './pages/ServiceDetail';
 import { ServicesPage } from './pages/Services';
 import { SettingsPage } from './pages/Settings';
 import { VmDetailPage, VmsPage } from './pages/Vms';
+import { ProxmoxPage } from './pages/Proxmox';
 import { useData } from './store';
 import { TerminalsProvider, TerminalWorkspace, useTerminals } from './terminals';
 
 const NAV = [
   { id: 'dashboard', to: '/', label: 'Dashboard', icon: 'home' },
   { id: 'vms', to: '/vms', label: 'Virtual Machines', icon: 'it-host' },
+  { id: 'proxmox', to: '/proxmox', label: 'Proxmox', icon: 'it-host' },
   { id: 'services', to: '/services', label: 'Services', icon: 'action-settings' },
   { id: 'terminals', to: '/terminals', label: 'Terminals', icon: 'command-line-interfaces' },
   { id: 'settings', to: '/settings', label: 'Settings', icon: 'settings' },
@@ -57,6 +59,7 @@ function Shell() {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/vms" element={<VmsPage />} />
         <Route path="/vms/:id" element={<VmDetailPage />} />
+        <Route path="/proxmox" element={<ProxmoxPage />} />
         <Route path="/services" element={<ServicesPage />} />
         <Route path="/services/:id" element={<ServiceDetailPage />} />
         <Route path="/terminals" element={null} />

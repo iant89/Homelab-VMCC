@@ -2,6 +2,7 @@ import type {
   AppSettings, LifecycleOp, LifecycleResult, LogsResponse, ManagedService, PingResult, ServiceConfigUpdate,
   ServiceDependencies, ServiceMetrics, ServiceSummary, Snapshot, TestConnectionResult, VmInput, VmStatus, VmSummary,
 } from '../../shared/types';
+import type { ProxmoxConnection, ProxmoxConnectionInput, ProxmoxGuest } from '../../shared/proxmox';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -52,5 +53,13 @@ export const api = {
   settings: {
     get: () => req<AppSettings>('GET', '/settings'),
     put: (s: AppSettings) => req<AppSettings>('PUT', '/settings', s),
+  },
+  proxmox: {
+    list: () => req<ProxmoxConnection[]>('GET', '/proxmox'),
+    create: (body: ProxmoxConnectionInput) => req<ProxmoxConnection>('POST', '/proxmox', body),
+    remove: (id: string) => req<void>('DELETE', `/proxmox/${sid(id)}`),
+    test: (id: string) => req<{ ok: boolean; name: string }>('POST', `/proxmox/${sid(id)}/test`),
+    guests: (id: string) => req<ProxmoxGuest[]>('GET', `/proxmox/${sid(id)}/guests`),
+    action: (g: ProxmoxGuest, action: 'start' | 'shutdown' | 'reboot') => req<{ task: string }>('POST', `/proxmox/${sid(g.connectionId)}/guests/${sid(g.node)}/${g.type}/${g.vmid}/${action}`),
   },
 };

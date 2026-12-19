@@ -9,6 +9,7 @@ import { hub } from './hub.js';
 import { HttpError, ServiceRegistry } from './registry.js';
 import { servicesRouter } from './routes/services.js';
 import { vmsRouter } from './routes/vms.js';
+import { proxmoxRouter } from './routes/proxmox.js';
 import { originAllowed } from './security.js';
 import { settingsStore } from './settings.js';
 import { attachTerminals } from './terminal.js';
@@ -42,6 +43,7 @@ app.get('/api/snapshot', (_req, res) => res.json(snapshot()));
 
 app.use('/api/vms', vmsRouter(vms, registry));
 app.use('/api/services', servicesRouter(registry, vms));
+app.use('/api/proxmox', proxmoxRouter());
 
 const settingsSchema = z.object({
   refreshIntervalSec: z.number().int().min(10).max(86400),
