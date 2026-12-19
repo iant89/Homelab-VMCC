@@ -15,9 +15,12 @@ const listSchema = z.object({
 const controlSchema = z.object({ action: z.enum(['pause', 'resume', 'cancel']) }).strict();
 const jobId = z.string().uuid();
 
-export function discoveryRouter(jobs: DiscoveryJobs, targetExists: (id: string) => boolean, wake: () => void) {
+export function discoveryRouter(jobs: DiscoveryJobs, targetExists: (id: string) => boolean, wake: () => void,
+  targets: () => { mode: 'demo' | 'ssh'; targets: { id: string; name: string }[] }) {
   const router = Router();
   router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
+  router.get('/targets', (_req, res) => res.json(targets()));
 
   router.get('/jobs', (req, res) => {
     const { limit = 25, offset = 0 } = listSchema.parse(req.query);

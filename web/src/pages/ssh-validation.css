@@ -1,0 +1,5 @@
+.ssh-validation { max-width: 56rem; margin-inline: auto; padding: 1.5rem; overflow-wrap: anywhere; }
+.ssh-validation-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.ssh-validation-controls select { min-width: 0; max-width: 100%; }
+.ssh-validation-controls :is(button, select) { padding: .5rem; font: inherit; }
+.ssh-validation-runs section { border-block-start: 1px solid currentColor; margin-block-start: 1.25rem; }

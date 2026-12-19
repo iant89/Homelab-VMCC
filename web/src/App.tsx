@@ -7,6 +7,7 @@ import { ServicesPage } from './pages/Services';
 import { SettingsPage } from './pages/Settings';
 import { VmDetailPage, VmsPage } from './pages/Vms';
 import { ProxmoxPage } from './pages/Proxmox';
+import { SshValidationPage } from './pages/SshValidation';
 import { useData } from './store';
 import { TerminalsProvider, TerminalWorkspace, useTerminals } from './terminals';
 
@@ -26,7 +27,8 @@ function activeNav(path: string): string {
 function Shell() {
   const { connected, summary } = useData();
   const { tabs } = useTerminals();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const validation = new URLSearchParams(search).get('test') === 'sshvalidation';
   const navigate = useNavigate();
   const badge = (id: string) => (id === 'terminals' ? tabs.length || undefined : id === 'services' ? summary?.failed || undefined : undefined);
   return (
@@ -55,7 +57,7 @@ function Shell() {
         </SideNavigation>
       }
     >
-      <Routes>
+      {validation ? <SshValidationPage /> : <Routes>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/vms" element={<VmsPage />} />
         <Route path="/vms/:id" element={<VmDetailPage />} />
@@ -65,8 +67,8 @@ function Shell() {
         <Route path="/terminals" element={null} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-      <TerminalWorkspace />
+      </Routes>}
+      {!validation && <TerminalWorkspace />}
     </AppShell>
   );
 }

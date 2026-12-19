@@ -71,7 +71,10 @@ if (discoveryDemo || (!process.env.VMCC_DEMO && discoverySshIds.size)) {
   });
   const jobs = new DiscoveryJobs(db, providers);
   wakeDiscovery = () => { void jobs.drain().catch(() => console.error('[discovery] worker failed')); };
-  app.use('/api/discovery', discoveryRouter(jobs, targetExists, wakeDiscovery));
+  app.use('/api/discovery', discoveryRouter(jobs, targetExists, wakeDiscovery, () => ({
+    mode: discoveryDemo ? 'demo' : 'ssh',
+    targets: vms.list().filter(vm => targetExists(vm.id)).map(({ id, name }) => ({ id, name })),
+  })));
 }
 
 

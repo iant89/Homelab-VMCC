@@ -19,7 +19,8 @@ test('REST submission persists before waking the worker; reads do not drive prog
   const jobs = new DiscoveryJobs(db, new Map([['fixture', { run: () => held }]]));
   const app = express();
   app.use(express.json());
-  app.use('/api/discovery', discoveryRouter(jobs, id => id === 'demo', () => { void jobs.drain(); }));
+  app.use('/api/discovery', discoveryRouter(jobs, id => id === 'demo', () => { void jobs.drain(); },
+    () => ({ mode: 'demo', targets: [{ id: 'demo', name: 'Demo host' }] })));
   const errors: ErrorRequestHandler = (err, _req, res, next) => {
     if (err instanceof ZodError) res.sendStatus(400);
     else next(err);
@@ -36,6 +37,9 @@ test('REST submission persists before waking the worker; reads do not drive prog
   await once(server, 'listening');
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const list = '/api/discovery/jobs';
+  const eligible = await fetch(base + '/api/discovery/targets');
+  assert.equal(eligible.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await eligible.json(), { mode: 'demo', targets: [{ id: 'demo', name: 'Demo host' }] });
   const post = (url: string, body: unknown) => fetch(base + url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
