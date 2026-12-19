@@ -1,10 +1,13 @@
 import { VM_ID_RE } from '../vms.js';
 
 /** Operator-controlled opt-in; invalid input fails closed. */
-export function discoveryAllowlist(raw: string | undefined): ReadonlySet<string> {
+export function discoveryAllowlist(raw: string | undefined, warn: (message: string) => void = console.warn): ReadonlySet<string> {
   if (!raw?.trim()) return new Set();
   const ids = raw.split(',').map(id => id.trim());
-  if (ids.some(id => !VM_ID_RE.test(id))) throw new Error('Invalid VMCC_DISCOVERY_SSH_TARGETS: expected comma-separated VM IDs');
+  if (ids.some(id => !VM_ID_RE.test(id))) {
+    warn('[discovery] SSH discovery disabled: VMCC_DISCOVERY_SSH_TARGETS must be one registered VM ID (for example: saturn) or multiple IDs separated by commas (saturn,earth). Use the ID from the /vms/<id> URL, not a display name or IP address.');
+    return new Set();
+  }
   return new Set(ids);
 }
 
