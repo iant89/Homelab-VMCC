@@ -72,7 +72,11 @@ const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.
 if (fs.existsSync(webDist)) {
   app.use(express.static(webDist));
   app.get(/^(?!\/(api|ws)\/).*/, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
+} else {
+  // Keep container health checks successful even when the frontend build was omitted.
+  app.get('/', (_req, res) => res.status(200).type('text/plain').send('VM Control Center API is running; frontend build is unavailable.'));
 }
+app.get('/healthz', (_req, res) => res.status(200).json({ status: 'ok' }));
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
