@@ -1,1 +1,39 @@
-# Homelab-VMCC
+# Homelab VM Control Center
+
+Manage a fleet of Linux VMs over SSH: VM inventory, a **unified Services overview** (systemd, discovered dynamically on every VM), per-service context menus, service details/logs, and xterm.js terminals.
+
+## Run
+
+```bash
+npm install
+npm run dev:demo     # simulated VMs (incl. one that goes offline) — no SSH needed; UI on http://localhost:5173
+npm run dev          # real VMs: add them under "Virtual Machines"
+npm run build && npm start   # production: API + built UI on http://127.0.0.1:4000
+npm run typecheck && npm test -w server
+```
+
+Config/state lives in `data/` (JSON files, no database): `vms.json`, `registry.json` (discovered state), `service-meta.json` (user-defined metadata), `settings.json`, `known-hosts.json`.
+Env: `PORT` (4000), `HOST` (127.0.0.1), `VMCC_DATA_DIR`, `VMCC_DEMO=1`, `VMCC_ALLOWED_ORIGINS`.
+
+> The API has no login of its own. It binds to localhost by default; put it behind an authenticating reverse proxy before exposing it. Mutating requests and terminal WebSockets are same-origin checked.
+
+## Services feature
+
+| Area | Implementation |
+| --- | --- |
+| Discovery | `systemctl list-units` + `list-unit-files` (2 batched calls) over **one pooled SSH connection per VM**; on startup, on a configurable interval, and on demand (all / per VM / per service). |
+| Identity | `vmId:unitName`. Same unit on two VMs = two services; discovery is an upsert, so no duplicates. |
+| Separation | Discovered state (`registry.json`) and user metadata (`service-meta.json`: display name, description, URL, tags, notes, monitoring) are stored separately; rediscovery never writes metadata. Vanished units are flagged `available: false`, not deleted. |
+| Safety | Unit names validated (`*.service`, strict charset, no leading `-`) *and* must already exist in the registry; commands are argv arrays, shell-quoted, `--` before the unit; no frontend-supplied command text. Lifecycle ops refuse unreachable VMs, and always re-read real systemd state afterwards. |
+| URLs | Precedence: per-service config → VM-specific template → global template (Settings). Host/port/protocol/path or full override, validated (http/https only, no credentials). Never guessed from names. |
+| Ping | Fixed `ping -c4 -W2 -w10 <ip>` after DNS lookup; distinguishes DNS failure / host unreachable / packet loss / success (TCP fallback if `ping` is missing). |
+| Test Connection | HTTP(S) GET with 8 s timeout; reports status, timing, TLS validity, and maps refused / timeout / DNS / TLS errors. |
+| Logs | `journalctl -u … -n {50,100,250,500}`; live follow via SSE; pause/resume, search. |
+| Realtime | `/api/events` (SSE) pushes registry snapshots to all open browsers. |
+
+### API
+`GET /api/services` · `GET /api/services/summary` · `POST /api/services/discover` · `POST /api/services/refresh-all` · `GET /api/services/:id` · `GET …/logs?lines=` · `GET …/logs/stream` · `GET …/metrics` · `GET …/dependencies` · `PUT …/config` · `POST …/{start,stop,restart,enable,disable,ping,test-connection,refresh}`.
+Types are in `shared/types.ts`. VM endpoints under `/api/vms`, settings under `/api/settings`.
+
+### Remote host requirements
+systemd, SSH access, and (for non-root users) passwordless sudo for `systemctl`/`journalctl` — enable "Use sudo" on the VM. Host keys are pinned on first connect (trust-on-first-use).

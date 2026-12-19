@@ -1,0 +1,97 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { z } from 'zod';
+import type { AppSettings, Snapshot } from '../../shared/types.js';
+import { hub } from './hub.js';
+import { HttpError, ServiceRegistry } from './registry.js';
+import { servicesRouter } from './routes/services.js';
+import { vmsRouter } from './routes/vms.js';
+import { originAllowed } from './security.js';
+import { settingsStore } from './settings.js';
+import { attachTerminals } from './terminal.js';
+import { buildUrl } from './urls.js';
+import { VmManager } from './vms.js';
+
+const vms = new VmManager();
+const registry = new ServiceRegistry(vms);
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '256kb' }));
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && !originAllowed(req)) return res.status(403).json({ error: 'Cross-origin request rejected' });
+  next();
+});
+
+const snapshot = (): Snapshot => ({ services: registry.list(), vms: registry.vmSummaries(), summary: registry.summary() });
+
+// Realtime updates (debounced).
+let pending: NodeJS.Timeout | undefined;
+registry.on('change', () => {
+  pending ??= setTimeout(() => { pending = undefined; hub.publish('snapshot', snapshot()); }, 100);
+});
+app.get('/api/events', (req, res) => {
+  hub.add(res);
+  res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`);
+});
+app.get('/api/snapshot', (_req, res) => res.json(snapshot()));
+
+app.use('/api/vms', vmsRouter(vms, registry));
+app.use('/api/services', servicesRouter(registry, vms));
+
+const settingsSchema = z.object({
+  refreshIntervalSec: z.number().int().min(10).max(86400),
+  urlTemplates: z.array(z.object({
+    id: z.string().min(1).max(64),
+    serviceKey: z.string().min(1).max(200).regex(/^[A-Za-z0-9_][A-Za-z0-9:_.@-]*$/, 'Invalid service key'),
+    vmId: z.string().optional(),
+    config: z.object({
+      urlOverride: z.string().max(2048).optional(), protocol: z.enum(['http', 'https']).optional(),
+      host: z.string().max(255).optional(), port: z.number().int().min(1).max(65535).optional(), path: z.string().max(512).optional(),
+    }),
+  })).max(500),
+});
+app.get('/api/settings', (_req, res) => res.json(settingsStore.data));
+app.put('/api/settings', (req, res) => {
+  const next = settingsSchema.parse(req.body) as AppSettings;
+  for (const t of next.urlTemplates) {
+    try { buildUrl(t.config, 'example.invalid'); } catch (e) { throw new HttpError(400, `URL template for "${t.serviceKey}": ${(e as Error).message}`); }
+  }
+  settingsStore.data = next;
+  settingsStore.flush();
+  registry.reschedule();
+  registry.emit('change');
+  res.json(settingsStore.data);
+});
+
+// Static frontend (production build).
+const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+if (fs.existsSync(webDist)) {
+  app.use(express.static(webDist));
+  app.get(/^(?!\/(api|ws)\/).*/, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
+}
+
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+  if (err instanceof z.ZodError) return res.status(400).json({ error: err.issues.map((i) => `${i.path.join('.') || 'request'}: ${i.message}`).join('; '), details: err.issues });
+  console.error('[error]', err);
+  res.status(500).json({ error: (err as Error).message ?? 'Internal error' });
+});
+
+const server = http.createServer(app);
+attachTerminals(server, vms);
+
+const port = Number(process.env.PORT ?? 4000);
+const host = process.env.HOST ?? '127.0.0.1';
+server.listen(port, host, () => {
+  console.log(`VM Control Center API listening on http://${host}:${port}${process.env.VMCC_DEMO ? ' (demo mode)' : ''}`);
+  registry.start();
+});
+
+const shutdown = () => { registry.flush(); process.exit(0); };
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
