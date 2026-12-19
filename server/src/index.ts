@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { AppSettings, Snapshot } from '../../shared/types.js';
+import { discoveryAllowlist, discoveryTargetAllowed } from './discovery/targets.js';
 import { hub } from './hub.js';
 import { HttpError, ServiceRegistry } from './registry.js';
 import { servicesRouter } from './routes/services.js';
@@ -13,6 +14,7 @@ import { proxmoxRouter } from './routes/proxmox.js';
 import { originAllowed } from './security.js';
 import { settingsStore } from './settings.js';
 import { attachTerminals } from './terminal.js';
+import { DATA_DIR } from './store.js';
 import { buildUrl } from './urls.js';
 import { VmManager } from './vms.js';
 
@@ -44,6 +46,34 @@ app.get('/api/snapshot', (_req, res) => res.json(snapshot()));
 app.use('/api/vms', vmsRouter(vms, registry));
 app.use('/api/services', servicesRouter(registry, vms));
 app.use('/api/proxmox', proxmoxRouter());
+
+// Real SSH discovery is disabled unless the operator explicitly lists target IDs.
+let wakeDiscovery: (() => void) | undefined;
+const discoveryDemo = process.env.VMCC_DISCOVERY_DEMO === '1' && process.env.VMCC_DEMO === '1';
+const discoverySshIds = discoveryAllowlist(process.env.VMCC_DISCOVERY_SSH_TARGETS);
+if (discoveryDemo || (!process.env.VMCC_DEMO && discoverySshIds.size)) {
+  const { openDiscoveryDatabase } = await import('./discovery/storage.js');
+  const { DiscoveryJobs } = await import('./discovery/jobs.js');
+  const { discoveryRouter } = await import('./discovery/routes.js');
+  const db = openDiscoveryDatabase(discoveryDemo ? path.join(DATA_DIR, 'demo') : DATA_DIR);
+  const targetExists = (id: string) => discoveryTargetAllowed(id, vms.get(id), discoveryDemo, discoverySshIds);
+  const { linuxProviders } = await import('./discovery/linux.js');
+  const providers = linuxProviders(id => {
+    const vm = vms.get(id);
+    if (!vm || !discoveryTargetAllowed(id, vm, discoveryDemo, discoverySshIds)) throw new Error('Discovery target unavailable');
+    return vms.transport(vm);
+  });
+  if (discoveryDemo) providers.set('fixture', {
+    retryInterrupted: true,
+    run: async (id: string) => {
+      if (!targetExists(id)) throw new Error('Demo target unavailable');
+    },
+  });
+  const jobs = new DiscoveryJobs(db, providers);
+  wakeDiscovery = () => { void jobs.drain().catch(() => console.error('[discovery] worker failed')); };
+  app.use('/api/discovery', discoveryRouter(jobs, targetExists, wakeDiscovery));
+}
+
 
 const settingsSchema = z.object({
   refreshIntervalSec: z.number().int().min(10).max(86400),
@@ -96,6 +126,7 @@ const host = process.env.HOST ?? '0.0.0.0';
 server.listen(port, host, () => {
   console.log(`VM Control Center API listening on http://${host}:${port}${process.env.VMCC_DEMO ? ' (demo mode)' : ''}`);
   registry.start();
+  wakeDiscovery?.();
 });
 
 const shutdown = () => { registry.flush(); process.exit(0); };

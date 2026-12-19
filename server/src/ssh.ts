@@ -20,14 +20,24 @@ class Semaphore {
   private waiters: Array<() => void> = [];
   private active = 0;
   constructor(private limit: number) {}
-  async acquire() {
-    if (this.active >= this.limit) await new Promise<void>((r) => this.waiters.push(r));
-    this.active++;
+  async acquire(timeoutMs: number) {
+    if (this.active < this.limit) { this.active++; return; }
+    await new Promise<void>((resolve, reject) => {
+      const grant = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => {
+        const index = this.waiters.indexOf(grant);
+        if (index !== -1) this.waiters.splice(index, 1);
+        reject(new Error('SSH channel queue timed out'));
+      }, timeoutMs);
+      this.waiters.push(grant);
+    });
   }
   release() {
-    this.active--;
-    this.waiters.shift()?.();
+    const next = this.waiters.shift();
+    if (next) next(); // Transfer the active slot directly to the queued caller.
+    else this.active--;
   }
+
 }
 
 /** One long-lived, multiplexed SSH connection per VM, shared by discovery, actions, logs and terminals. */
@@ -113,26 +123,57 @@ export class SshTransport implements Transport {
   }
 
   async exec(argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
+    if (this.disposed) throw new Error('SSH transport is disposed');
     const cmd = buildCommand(argv, opts.sudo && this.vm.useSudo);
-    const client = await this.connect();
-    await this.sem.acquire();
+    const timeoutMs = opts.timeoutMs ?? 20000;
+    const deadline = performance.now() + timeoutMs;
+    const remaining = () => {
+      const ms = deadline - performance.now();
+      if (ms <= 0) throw new Error('SSH command deadline exceeded');
+      return ms;
+    };
+    // A timed-out caller stops waiting without disposing the shared connection.
+    const client = await new Promise<Client>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('SSH connection deadline exceeded')), timeoutMs);
+      this.connect().then(resolve, reject).finally(() => clearTimeout(timer));
+    });
+    await this.sem.acquire(remaining());
     try {
+      if (this.disposed) throw new Error('SSH transport is disposed');
+      const budget = remaining();
       return await new Promise<ExecResult>((resolve, reject) => {
+        let stopped = false;
         const timer = setTimeout(() => {
+          stopped = true;
           reject(new Error(`Command timed out after ${opts.timeoutMs ?? 20000}ms`));
           chan?.close();
-        }, opts.timeoutMs ?? 20000);
+        }, budget);
         let chan: import('ssh2').ClientChannel | undefined;
         client.exec(cmd, (err, stream) => {
           if (err) {
             clearTimeout(timer);
             return reject(err);
           }
+          if (stopped) { stream.close(); return; }
           chan = stream;
           let stdout = '';
           let stderr = '';
-          stream.on('data', (d: Buffer) => (stdout += d.toString('utf8')));
-          stream.stderr.on('data', (d: Buffer) => (stderr += d.toString('utf8')));
+          let outputBytes = 0;
+          const append = (d: Buffer, isError: boolean) => {
+            if (stopped) return;
+            outputBytes += d.length;
+            if (opts.maxOutputBytes !== undefined && outputBytes > opts.maxOutputBytes) {
+              stopped = true;
+              clearTimeout(timer);
+              reject(new Error('Command output exceeded its limit'));
+              stream.close();
+              return;
+            }
+            if (isError) stderr += d.toString('utf8');
+            else stdout += d.toString('utf8');
+          };
+          stream.on('data', (d: Buffer) => append(d, false));
+          stream.stderr.on('data', (d: Buffer) => append(d, true));
           stream.on('close', (code: number | null) => {
             clearTimeout(timer);
             resolve({ stdout, stderr, code });

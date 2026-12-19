@@ -172,3 +172,7 @@ Do not block Gate A on Proxmox, Docker, Kubernetes, bulk import, or tree virtual
 ## Initial implementation recommendation
 
 Start with Phase 0 decisions and then implement Phases 1–3 as the first coherent milestone. That produces the smallest useful product: a durable job runner, a separate inventory, platform/systemd discovery, and a Discovery Center that can be revisited. Only after that flow is stable should implementation move to review/import and additional providers.
+
+Phase 1 progress: [storage, internal runner, and opt-in synthetic REST API](./discovery-foundation.md). Real inventory providers and the Discovery Center are not implemented yet.
+
+Phase 2 started: schema v2 and the validated observation contract are in place. Platform and systemd collection and per-job inventory reads are now available in opt-in demo mode. An operator allowlist now enables opt-in SSH discovery. Loopback SSH is tested; standalone-host validation remains pending.

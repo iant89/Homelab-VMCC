@@ -6,6 +6,8 @@ export interface ExecResult {
 
 export interface ExecOptions {
   timeoutMs?: number;
+  /** Reject once combined stdout and stderr exceed this byte limit. */
+  maxOutputBytes?: number;
   /** Prefix the command with `sudo -n` when the VM is configured for it. */
   sudo?: boolean;
 }
