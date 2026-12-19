@@ -86,7 +86,7 @@ const server = http.createServer(app);
 attachTerminals(server, vms);
 
 const port = Number(process.env.PORT ?? 4000);
-const host = process.env.HOST ?? '127.0.0.1';
+const host = process.env.HOST ?? '0.0.0.0';
 server.listen(port, host, () => {
   console.log(`VM Control Center API listening on http://${host}:${port}${process.env.VMCC_DEMO ? ' (demo mode)' : ''}`);
   registry.start();
