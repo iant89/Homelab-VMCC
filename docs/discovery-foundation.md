@@ -48,3 +48,9 @@ On a trusted VMCC deployment, register a standalone Linux host with a least-priv
 Submit `{"targetId":"your-vm-id","providers":["platform","systemd"]}` to `POST /api/discovery/jobs`. Poll the returned job location, then append `/inventory` to read its observations. Repeat the run to check that resource IDs stay stable and confirm that discovery does not import into the catalog. Clear the allowlist and restart to disable this API without deleting inventory. Demo mode cannot enable real targets and uses a separate database.
 
 For each SSH exec, the timeout now includes connection setup and channel queueing, not just command execution. Discovery uses a 10-second budget per command, with separate output limits. Loopback integration tests exercise the real SSH client against canned Linux responses; they do not replace validation against a standalone Linux/systemd host.
+
+### Hidden validation page
+
+Open `/?test=sshvalidation` in VMCC to run the same check from the browser. This page is not linked from navigation and does not run anything on page load. Select an eligible target and choose **Run validation**. It runs platform and systemd discovery, shows each stage and its observations, and repeats a successful run to compare IDs for resources visible in both runs. A failed or partial first run stops the comparison. If you leave the page or the browser stops waiting, submitted jobs can still finish on the server.
+
+The query parameter is not an access-control mechanism. The server still requires the existing demo flags or an SSH target allowlist, and the API should remain on a trusted deployment. Demo results do not validate a real SSH connection.
