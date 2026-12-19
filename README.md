@@ -20,6 +20,8 @@ The frontend is built on **[@enterprise-ui/react](https://github.com/iant89/ENTE
 scripts/update-enterprise-ui.sh ../ENTERPRISE-UI
 ```
 
+The script first runs a read-only freshness check: if `vendor/` already holds a tarball built from the checkout's current clean commit (and the tarball is unmodified), it exits without rebuilding or reinstalling; it also warns when the checkout is behind its upstream. Build provenance (commit + sha256) is recorded in `vendor/.enterprise-ui-build`.
+
 The vendored build includes two additions that live on the library's `m3/log-viewer` branch (not yet merged): the `LogViewer` component and `DropdownMenu`'s `presentation="auto"` bottom-sheet mode. Only xterm.js sessions (a real PTY) remain app-specific; the library's `Terminal` is a command console.
 
 Config/state lives in `data/` (JSON files, no database): `vms.json`, `registry.json` (discovered state), `service-meta.json` (user-defined metadata), `settings.json`, `known-hosts.json`.
