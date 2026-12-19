@@ -12,6 +12,16 @@ npm run build && npm start   # production: API + built UI on http://127.0.0.1:40
 npm run typecheck && npm test -w server
 ```
 
+## UI library
+
+The frontend is built on **[@enterprise-ui/react](https://github.com/iant89/ENTERPRISE-UI)** (AppShell, Table, DropdownMenu, Dialog, Tabs, Toast, LogViewer, …). The package isn't on npm yet, so a packed tarball is vendored in `vendor/` and referenced from `web/package.json`. To refresh it from a local checkout of the library:
+
+```bash
+scripts/update-enterprise-ui.sh ../ENTERPRISE-UI
+```
+
+The vendored build includes two additions that live on the library's `m3/log-viewer` branch (not yet merged): the `LogViewer` component and `DropdownMenu`'s `presentation="auto"` bottom-sheet mode. Only xterm.js sessions (a real PTY) remain app-specific; the library's `Terminal` is a command console.
+
 Config/state lives in `data/` (JSON files, no database): `vms.json`, `registry.json` (discovered state), `service-meta.json` (user-defined metadata), `settings.json`, `known-hosts.json`.
 Env: `PORT` (4000), `HOST` (127.0.0.1), `VMCC_DATA_DIR`, `VMCC_DEMO=1`, `VMCC_ALLOWED_ORIGINS`.
 
@@ -28,7 +38,7 @@ Env: `PORT` (4000), `HOST` (127.0.0.1), `VMCC_DATA_DIR`, `VMCC_DEMO=1`, `VMCC_AL
 | URLs | Precedence: per-service config → VM-specific template → global template (Settings). Host/port/protocol/path or full override, validated (http/https only, no credentials). Never guessed from names. |
 | Ping | Fixed `ping -c4 -W2 -w10 <ip>` after DNS lookup; distinguishes DNS failure / host unreachable / packet loss / success (TCP fallback if `ping` is missing). |
 | Test Connection | HTTP(S) GET with 8 s timeout; reports status, timing, TLS validity, and maps refused / timeout / DNS / TLS errors. |
-| Logs | `journalctl -u … -n {50,100,250,500}`; live follow via SSE; pause/resume, search. |
+| Logs | `journalctl -u … -n {50,100,250,500}`; live follow via SSE; pause/resume and search via the library's `LogViewer`. |
 | Realtime | `/api/events` (SSE) pushes registry snapshots to all open browsers. |
 
 ### API

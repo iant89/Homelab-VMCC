@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
+import { Button, EmptyState, MessageStrip, Page, Select, Tab, TabList, TabPanel, Tabs } from '@enterprise-ui/react';
 import { useData } from './store';
 
 interface Tab { id: number; vmId: string; title: string; status: 'connecting' | 'open' | 'closed' | 'error'; message?: string }
@@ -52,45 +53,46 @@ export function TerminalWorkspace() {
   const { tabs, activeId, close, select, open } = useTerminals();
   const { vms } = useData();
   const visible = useLocation().pathname.startsWith('/terminals');
-  const [picker, setPicker] = useState('');
+  const [picker, setPicker] = useState<string | null>(null);
+  const active = tabs.find((t) => t.id === activeId);
   return (
-    <section className="terminal-workspace" hidden={!visible} aria-label="Terminals">
-      <div className="page-head">
-        <div><h1>Terminals</h1><p className="muted">Interactive SSH sessions using each VM's configured authentication.</p></div>
-        <div className="row">
-          <select value={picker} onChange={(e) => setPicker(e.target.value)} aria-label="VM to connect to">
-            <option value="">Select a VM…</option>
-            {vms.map((v) => <option key={v.id} value={v.id} disabled={v.status.state === 'offline'}>{v.name}{v.status.state === 'offline' ? ' (unreachable)' : ''}</option>)}
-          </select>
-          <button className="btn primary" disabled={!picker} onClick={() => { open(picker); }}>New terminal</button>
-        </div>
-      </div>
-      {tabs.length === 0 ? (
-        <div className="empty">No open terminals. Choose a VM above, or use “Open Terminal” from any service menu.</div>
-      ) : (
-        <>
-          <div className="tabs" role="tablist">
+    <div hidden={!visible}>
+      <Page
+        title="Terminals"
+        subtitle="Interactive SSH sessions using each VM's configured authentication."
+        actions={
+          <>
+            <Select aria-label="VM to connect to" placeholder="Select a VM…" value={picker} onChange={setPicker}
+              options={vms.map((v) => ({ value: v.id, label: v.status.state === 'offline' ? `${v.name} (unreachable)` : v.name, disabled: v.status.state === 'offline' }))} />
+            <Button disabled={!picker} onClick={() => picker && open(picker)}>New terminal</Button>
+          </>
+        }
+      >
+        {tabs.length === 0 ? (
+          <EmptyState title="No open terminals" description="Choose a VM above, or use “Open Terminal” from any service menu." icon="command-line-interfaces" />
+        ) : (
+          <Tabs value={String(activeId ?? '')} onValueChange={(v) => select(Number(v))}>
+            <div className="term-tabbar">
+              <TabList aria-label="Open terminals">
+                {tabs.map((t) => <Tab key={t.id} value={String(t.id)}>{t.title}{t.status === 'closed' ? ' (closed)' : t.status === 'error' ? ' (error)' : ''}</Tab>)}
+              </TabList>
+              {active && <Button variant="tertiary" size="sm" icon="decline" onClick={() => close(active.id)}>Close {active.title}</Button>}
+            </div>
             {tabs.map((t) => (
-              <div key={t.id} className={`tab${t.id === activeId ? ' active' : ''}`} role="presentation">
-                <button role="tab" aria-selected={t.id === activeId} onClick={() => select(t.id)}>
-                  <span className={`dot term-${t.status}`} aria-hidden /> {t.title}
-                </button>
-                <button className="tab-close" aria-label={`Close ${t.title}`} onClick={() => close(t.id)}>×</button>
-              </div>
+              <TabPanel key={t.id} value={String(t.id)} keepMounted>
+                <TerminalView tab={t} active={t.id === activeId && visible} />
+              </TabPanel>
             ))}
-          </div>
-          <div className="term-stack">
-            {tabs.map((t) => <TerminalView key={t.id} tab={t} active={t.id === activeId && visible} />)}
-          </div>
-        </>
-      )}
-    </section>
+          </Tabs>
+        )}
+      </Page>
+    </div>
   );
 }
 
 function TerminalView({ tab, active }: { tab: Tab; active: boolean }) {
   const host = useRef<HTMLDivElement>(null);
-  const fitRef = useRef<FitAddon>();
+  const fitRef = useRef<FitAddon | undefined>(undefined);
   const { setStatus } = useTerminals();
 
   useEffect(() => {
@@ -126,8 +128,8 @@ function TerminalView({ tab, active }: { tab: Tab; active: boolean }) {
   }, [active]);
 
   return (
-    <div className="term-pane" hidden={!active}>
-      {tab.message && <div className="term-msg">{tab.message}</div>}
+    <div className="term-pane">
+      {tab.message && <MessageStrip tone="error">{tab.message}</MessageStrip>}
       <div className="term-host" ref={host} />
     </div>
   );

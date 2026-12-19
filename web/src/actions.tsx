@@ -1,9 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { BusyIndicator, Button, DescriptionList, Dialog, Input, MessageStrip, NumberInput, SegmentedButton, Select, type MenuEntry, type Tone } from '@enterprise-ui/react';
 import type { LifecycleOp, ManagedService, PingResult, TestConnectionResult } from '../../shared/types';
 import { api } from './api';
-import { Field, Modal, Spinner, ErrorBox } from './components/ui';
-import type { MenuEntry } from './components/ContextMenu';
+import { ErrorBox } from './components/ui';
 import { useData } from './store';
 import { useTerminals } from './terminals';
 import { useToast } from './toast';
@@ -106,20 +106,21 @@ export function ServiceActionsProvider({ children }: { children: ReactNode }) {
 
   const menuFor = useCallback((s: ManagedService): MenuEntry[] => {
     const a = availability(s, busy.has(s.id));
-    const item = (id: ServiceAction, label: string, av: { ok: boolean; reason?: string } = { ok: true }, icon?: string): MenuEntry =>
-      ({ id, label, icon, disabled: !av.ok, reason: av.reason, onSelect: () => run(id, s) });
+    const item = (id: ServiceAction, label: string, icon: string, av: { ok: boolean; reason?: string } = { ok: true }): MenuEntry =>
+      ({ id, label, icon, disabled: !av.ok, description: av.ok ? undefined : av.reason });
+    const sep: MenuEntry = { type: 'separator' };
     return [
-      item('open-service', 'Open Service', { ok: true }, '↗'), item('open-terminal', 'Open Terminal', a.terminal, '>_'), item('view-details', 'View Details', { ok: true }, 'ⓘ'),
-      'separator',
-      item('ping', 'Ping', { ok: true }, '◉'), item('test-connection', 'Test Connection', a.testConnection, '⇄'),
-      'separator',
-      item('start', 'Start', a.start, '▶'), item('stop', 'Stop', a.stop, '■'), item('restart', 'Restart', a.restart, '↻'),
-      'separator',
-      item('enable', 'Enable on Boot', a.enable, '⏻'), item('disable', 'Disable on Boot', a.disable, '⏼'),
-      'separator',
-      item('logs', 'View Logs', a.logs, '☰'), item('copy-info', 'Copy Service Information', { ok: true }, '⧉'),
+      item('open-service', 'Open Service', 'action'), item('open-terminal', 'Open Terminal', 'command-line-interfaces', a.terminal), item('view-details', 'View Details', 'inspect'),
+      sep,
+      item('ping', 'Ping', 'connected'), item('test-connection', 'Test Connection', 'internet-browser', a.testConnection),
+      { ...sep, id: 'sep-2' },
+      item('start', 'Start', 'play', a.start), item('stop', 'Stop', 'stop', a.stop), item('restart', 'Restart', 'restart', a.restart),
+      { ...sep, id: 'sep-3' },
+      item('enable', 'Enable on Boot', 'accept', a.enable), item('disable', 'Disable on Boot', 'decline', a.disable),
+      { ...sep, id: 'sep-4' },
+      item('logs', 'View Logs', 'log', a.logs), item('copy-info', 'Copy Service Information', 'copy'),
     ];
-  }, [busy, run]);
+  }, [busy]);
 
   const current = dialog && (services.find((x) => x.id === dialog.service.id) ?? dialog.service);
 
@@ -151,68 +152,64 @@ function useAsync<T>(fn: () => Promise<T>) {
 
 const ms = (v?: number) => (v === undefined ? '—' : `${v.toFixed(2)} ms`);
 
-const PING_TITLE: Record<PingResult['outcome'], [string, string]> = {
-  success: ['Success', 'ok'], packet_loss: ['Packet loss', 'warn'], host_unreachable: ['Host unreachable', 'bad'],
-  dns_failure: ['DNS resolution failure', 'bad'], error: ['Ping error', 'bad'],
+const PING_TITLE: Record<PingResult['outcome'], [string, Tone]> = {
+  success: ['Success', 'success'], packet_loss: ['Packet loss', 'warning'], host_unreachable: ['Host unreachable', 'error'],
+  dns_failure: ['DNS resolution failure', 'error'], error: ['Ping error', 'error'],
 };
 
 function PingDialog({ service, onClose }: { service: ManagedService; onClose(): void }) {
   const { loading, data, error, rerun } = useAsync(() => api.services.ping(service.id));
   return (
-    <Modal title={`Ping — ${service.vmName}`} onClose={onClose}
-      footer={<><button className="btn" onClick={rerun} disabled={loading}>Ping again</button><button className="btn primary" onClick={onClose}>Close</button></>}>
+    <Dialog open onClose={onClose} title={`Ping — ${service.vmName}`}
+      footer={<><Button variant="secondary" onClick={rerun} disabled={loading}>Ping again</Button><Button onClick={onClose}>Close</Button></>}>
       <p className="muted">ICMP reachability of the VM hosting <strong>{service.displayName}</strong>, measured from the control center (not an HTTP or SSH check).</p>
-      {loading && <Spinner label={`Pinging ${service.vmHost}…`} />}
+      {loading && <BusyIndicator text={`Pinging ${service.vmHost}…`} />}
       {error && <ErrorBox>{error}</ErrorBox>}
       {data && (
         <>
-          <div className={`result result-${PING_TITLE[data.outcome][1]}`}><strong>{PING_TITLE[data.outcome][0]}</strong><div>{data.message}</div></div>
-          <dl className="kv">
-            <dt>Destination</dt><dd>{data.target}{data.ip && data.ip !== data.target ? ` (${data.ip})` : ''}</dd>
-            <dt>Packets sent</dt><dd>{data.transmitted}</dd>
-            <dt>Packets received</dt><dd>{data.received}</dd>
-            <dt>Packet loss</dt><dd>{data.lossPercent}%</dd>
-            <dt>Min latency</dt><dd>{ms(data.minMs)}</dd>
-            <dt>Avg latency</dt><dd>{ms(data.avgMs)}</dd>
-            <dt>Max latency</dt><dd>{ms(data.maxMs)}</dd>
-            <dt>Test duration</dt><dd>{(data.durationMs / 1000).toFixed(1)} s</dd>
-            <dt>Method</dt><dd>{data.method === 'icmp' ? 'ICMP echo' : data.method === 'tcp' ? 'TCP connect (fallback)' : 'Simulated (demo VM)'}</dd>
-          </dl>
+          <MessageStrip tone={PING_TITLE[data.outcome][1]} title={PING_TITLE[data.outcome][0]} hideIcon={false}>{data.message}</MessageStrip>
+          <DescriptionList layout="inline" columns={1} items={[
+            { term: 'Destination', description: `${data.target}${data.ip && data.ip !== data.target ? ` (${data.ip})` : ''}` },
+            { term: 'Packets sent', description: data.transmitted }, { term: 'Packets received', description: data.received },
+            { term: 'Packet loss', description: `${data.lossPercent}%` },
+            { term: 'Min latency', description: ms(data.minMs) }, { term: 'Avg latency', description: ms(data.avgMs) }, { term: 'Max latency', description: ms(data.maxMs) },
+            { term: 'Test duration', description: `${(data.durationMs / 1000).toFixed(1)} s` },
+            { term: 'Method', description: data.method === 'icmp' ? 'ICMP echo' : data.method === 'tcp' ? 'TCP connect (fallback)' : 'Simulated (demo VM)' },
+          ]} />
         </>
       )}
-    </Modal>
+    </Dialog>
   );
 }
 
-const TEST_TITLE: Record<TestConnectionResult['outcome'], [string, string]> = {
-  success: ['Reachable', 'ok'], http_error: ['Reachable, but HTTP error', 'warn'], no_url: ['No URL configured', 'bad'],
-  refused: ['Connection refused', 'bad'], timeout: ['Timed out', 'bad'], dns_failure: ['DNS failure', 'bad'],
-  tls_failure: ['TLS failure', 'bad'], error: ['Connection error', 'bad'],
+const TEST_TITLE: Record<TestConnectionResult['outcome'], [string, Tone]> = {
+  success: ['Reachable', 'success'], http_error: ['Reachable, but HTTP error', 'warning'], no_url: ['No URL configured', 'error'],
+  refused: ['Connection refused', 'error'], timeout: ['Timed out', 'error'], dns_failure: ['DNS failure', 'error'],
+  tls_failure: ['TLS failure', 'error'], error: ['Connection error', 'error'],
 };
 
 function TestDialog({ service, onClose }: { service: ManagedService; onClose(): void }) {
   const { loading, data, error, rerun } = useAsync(() => api.services.testConnection(service.id));
   return (
-    <Modal title={`Test Connection — ${service.displayName}`} onClose={onClose}
-      footer={<><button className="btn" onClick={rerun} disabled={loading}>Test again</button><button className="btn primary" onClick={onClose}>Close</button></>}>
+    <Dialog open onClose={onClose} title={`Test Connection — ${service.displayName}`}
+      footer={<><Button variant="secondary" onClick={rerun} disabled={loading}>Test again</Button><Button onClick={onClose}>Close</Button></>}>
       <p className="muted">HTTP(S) request to the configured service endpoint. This is separate from ICMP ping and SSH.</p>
-      {loading && <Spinner label={`Requesting ${service.serviceUrl ?? 'endpoint'}…`} />}
+      {loading && <BusyIndicator text={`Requesting ${service.serviceUrl ?? 'endpoint'}…`} />}
       {error && <ErrorBox>{error}</ErrorBox>}
       {data && (
         <>
-          <div className={`result result-${TEST_TITLE[data.outcome][1]}`}><strong>{TEST_TITLE[data.outcome][0]}</strong><div>{data.message}</div></div>
-          <dl className="kv">
-            <dt>Endpoint</dt><dd className="mono">{data.endpoint ?? '—'}</dd>
-            <dt>HTTP status</dt><dd>{data.statusCode ? `${data.statusCode} ${data.statusText ?? ''}` : '—'}</dd>
-            <dt>Response time</dt><dd>{data.responseTimeMs !== undefined ? `${data.responseTimeMs.toFixed(0)} ms` : '—'}</dd>
-            <dt>TLS</dt>
-            <dd>{!data.tls.applicable ? 'Not applicable (plain HTTP)' : data.tls.valid ? `Valid${data.tls.protocol ? ` (${data.tls.protocol})` : ''}${data.tls.issuer ? `, issued by ${data.tls.issuer}` : ''}` : `Invalid — ${data.tls.error ?? 'unknown error'}`}</dd>
-            <dt>Result</dt><dd>{TEST_TITLE[data.outcome][0]}</dd>
-            <dt>Last tested</dt><dd>{fullTime(data.testedAt)}</dd>
-          </dl>
+          <MessageStrip tone={TEST_TITLE[data.outcome][1]} title={TEST_TITLE[data.outcome][0]}>{data.message}</MessageStrip>
+          <DescriptionList layout="inline" columns={1} items={[
+            { term: 'Endpoint', description: <span className="mono">{data.endpoint ?? '—'}</span> },
+            { term: 'HTTP status', description: data.statusCode ? `${data.statusCode} ${data.statusText ?? ''}` : '—' },
+            { term: 'Response time', description: data.responseTimeMs !== undefined ? `${data.responseTimeMs.toFixed(0)} ms` : '—' },
+            { term: 'TLS', description: !data.tls.applicable ? 'Not applicable (plain HTTP)' : data.tls.valid ? `Valid${data.tls.protocol ? ` (${data.tls.protocol})` : ''}${data.tls.issuer ? `, issued by ${data.tls.issuer}` : ''}` : `Invalid — ${data.tls.error ?? 'unknown error'}` },
+            { term: 'Result', description: TEST_TITLE[data.outcome][0] },
+            { term: 'Last tested', description: fullTime(data.testedAt) },
+          ]} />
         </>
       )}
-    </Modal>
+    </Dialog>
   );
 }
 
@@ -245,32 +242,32 @@ function UrlDialog({ service, thenOpen, onClose }: { service: ManagedService; th
       setSaving(false);
     }
   };
+  const canSave = mode === 'override' ? !!override.trim() : !!port || !!path || !!host.trim();
 
   return (
-    <Modal title={`Configure URL — ${service.displayName}`} onClose={onClose}
+    <Dialog open onClose={onClose} title={`Configure URL — ${service.displayName}`}
       footer={<>
-        {service.urlSource === 'service' && <button className="btn danger-ghost" onClick={() => save(true)} disabled={saving}>Clear</button>}
-        <span className="spacer" />
-        <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" onClick={() => save()} disabled={saving || (mode === 'override' ? !override.trim() : !port && !path && !host)}>{thenOpen ? 'Save & Open' : 'Save'}</button>
+        {service.urlSource === 'service' && <Button variant="tertiary" onClick={() => save(true)} disabled={saving}>Clear</Button>}
+        <Button variant="secondary" onClick={onClose}>Cancel</Button>
+        <Button onClick={() => save()} loading={saving} disabled={!canSave}>{thenOpen ? 'Save & Open' : 'Save'}</Button>
       </>}>
-      {!service.serviceUrl && <p className="notice">No URL is configured for <strong>{service.unitName}</strong> on {service.vmName}. VM Control Center never guesses a URL from a service name — set one below, or define a default for this service type in Settings.</p>}
+      {!service.serviceUrl && <MessageStrip tone="information">No URL is configured for <strong>{service.unitName}</strong> on {service.vmName}. VM Control Center never guesses a URL from a service name — set one below, or define a default for this service type in Settings.</MessageStrip>}
       {service.urlError && <ErrorBox>Current configuration is invalid: {service.urlError}</ErrorBox>}
-      <div className="seg" role="radiogroup" aria-label="URL mode">
-        <button role="radio" aria-checked={mode === 'parts'} className={mode === 'parts' ? 'on' : ''} onClick={() => setMode('parts')}>Host / port / path</button>
-        <button role="radio" aria-checked={mode === 'override'} className={mode === 'override' ? 'on' : ''} onClick={() => setMode('override')}>Full URL override</button>
+      <div className="form-stack">
+        <SegmentedButton aria-label="URL mode" value={[mode]} onChange={(v) => v[0] && setMode(v[0] as 'parts' | 'override')}
+          items={[{ value: 'parts', label: 'Host / port / path' }, { value: 'override', label: 'Full URL override' }]} />
+        {mode === 'override' ? (
+          <Input label="URL" description="Must be http:// or https://" value={override} onChange={(e) => setOverride(e.target.value)} placeholder="https://media.example.com:8920/web" autoFocus />
+        ) : (
+          <div className="grid2">
+            <Select label="Protocol" value={protocol} onChange={(v) => setProtocol((v ?? 'http') as 'http' | 'https')} options={[{ value: 'http', label: 'http' }, { value: 'https', label: 'https' }]} />
+            <Input label="Port" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))} placeholder="e.g. 8096" />
+            <Input label="Hostname or IP" description={`Default: ${service.vmHost}`} value={host} onChange={(e) => setHost(e.target.value)} placeholder={service.vmHost} />
+            <Input label="Path (optional)" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/admin" />
+          </div>
+        )}
+        {error && <ErrorBox>{error}</ErrorBox>}
       </div>
-      {mode === 'override' ? (
-        <Field label="URL" hint="Must be http:// or https://"><input value={override} onChange={(e) => setOverride(e.target.value)} placeholder="https://media.example.com:8920/web" autoFocus /></Field>
-      ) : (
-        <div className="grid2">
-          <Field label="Protocol"><select value={protocol} onChange={(e) => setProtocol(e.target.value as 'http' | 'https')}><option>http</option><option>https</option></select></Field>
-          <Field label="Port"><input inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, ''))} placeholder="e.g. 8096" autoFocus /></Field>
-          <Field label="Hostname or IP" hint={`Default: ${service.vmHost}`}><input value={host} onChange={(e) => setHost(e.target.value)} placeholder={service.vmHost} /></Field>
-          <Field label="Path (optional)"><input value={path} onChange={(e) => setPath(e.target.value)} placeholder="/admin" /></Field>
-        </div>
-      )}
-      {error && <ErrorBox>{error}</ErrorBox>}
-    </Modal>
+    </Dialog>
   );
 }

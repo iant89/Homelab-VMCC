@@ -1,41 +1,45 @@
-import { Link } from 'react-router-dom';
-import { Spinner, VmDot } from '../components/ui';
+import { Card, List, MetricCard, Page } from '@enterprise-ui/react';
+import { useNavigate } from 'react-router-dom';
+import { Loading, VmState } from '../components/ui';
 import { useData } from '../store';
-import { serviceHref, statusOf } from '../util';
+import { serviceHref } from '../util';
 
 export function DashboardPage() {
   const { vms, services, summary, loaded } = useData();
-  if (!loaded) return <div className="page"><Spinner label="Loading…" /></div>;
+  const navigate = useNavigate();
+  if (!loaded) return <Page title="Dashboard"><Loading label="Loading…" /></Page>;
   const failed = services.filter((s) => s.activeState === 'failed' && s.available);
   return (
-    <div className="page">
-      <div className="page-head"><div><h1>Dashboard</h1><p className="muted">Infrastructure at a glance</p></div></div>
+    <Page title="Dashboard" subtitle="Infrastructure at a glance">
       <div className="stats">
-        <Link to="/vms" className="stat"><span className="stat-value">{summary?.vmsOnline}/{summary?.vmsTotal}</span><span className="stat-label">VMs online</span></Link>
-        <Link to="/services?status=running" className="stat ok"><span className="stat-value">{summary?.running}</span><span className="stat-label">Services running</span></Link>
-        <Link to="/services?status=stopped" className="stat muted"><span className="stat-value">{summary?.stopped}</span><span className="stat-label">Stopped</span></Link>
-        <Link to="/services?status=failed" className="stat bad"><span className="stat-value">{summary?.failed}</span><span className="stat-label">Failed</span></Link>
-        <Link to="/vms" className={`stat ${summary?.vmsUnreachable ? 'warn' : ''}`}><span className="stat-value">{summary?.vmsUnreachable}</span><span className="stat-label">VMs unreachable</span></Link>
+        <MetricCard title="VMs online" value={`${summary?.vmsOnline}/${summary?.vmsTotal}`} onClick={() => navigate('/vms')} />
+        <MetricCard title="Services running" value={summary?.running ?? 0} tone="success" onClick={() => navigate('/services?status=running')} />
+        <MetricCard title="Stopped" value={summary?.stopped ?? 0} onClick={() => navigate('/services?status=stopped')} />
+        <MetricCard title="Failed" value={summary?.failed ?? 0} tone={summary?.failed ? 'error' : undefined} onClick={() => navigate('/services?status=failed')} />
+        <MetricCard title="VMs unreachable" value={summary?.vmsUnreachable ?? 0} tone={summary?.vmsUnreachable ? 'warning' : undefined} onClick={() => navigate('/vms')} />
       </div>
       <div className="cols">
-        <section className="card">
-          <h2>Virtual machines</h2>
-          {vms.length === 0 ? <p className="muted">No VMs yet. <Link to="/vms">Add one</Link>.</p> : (
-            <ul className="list">
-              {vms.map((v) => (
-                <li key={v.id}><VmDot state={v.status.state} /><Link to={`/vms/${v.id}`}>{v.name}</Link>
-                  <span className="muted"> {v.serviceCount} services · {v.runningCount} running{v.failedCount ? ` · ${v.failedCount} failed` : ''}</span></li>
-              ))}
-            </ul>
-          )}
-        </section>
-        <section className="card">
-          <h2>Failed services</h2>
-          {failed.length === 0 ? <p className="muted">No failed services 🎉</p> : (
-            <ul className="list">{failed.map((s) => <li key={s.id}><span className={`badge badge-${statusOf(s).kind}`}><span className="dot" />Failed</span><Link to={serviceHref(s.id)}>{s.displayName}</Link><span className="muted"> on {s.vmName}</span></li>)}</ul>
-          )}
-        </section>
+        <Card title="Virtual machines">
+          <List
+            aria-label="Virtual machines"
+            emptyState="No VMs yet. Add one under Virtual Machines."
+            onItemClick={(item) => navigate(`/vms/${item.id}`)}
+            items={vms.map((v) => ({
+              id: v.id, title: v.name, textValue: v.name,
+              description: `${v.serviceCount} services · ${v.runningCount} running${v.failedCount ? ` · ${v.failedCount} failed` : ''}`,
+              trailing: <VmState state={v.status.state} />,
+            }))}
+          />
+        </Card>
+        <Card title="Failed services">
+          <List
+            aria-label="Failed services"
+            emptyState="No failed services"
+            onItemClick={(item) => navigate(serviceHref(item.id))}
+            items={failed.map((s) => ({ id: s.id, title: s.displayName, textValue: s.displayName, description: `${s.unitName} on ${s.vmName}` }))}
+          />
+        </Card>
       </div>
-    </div>
+    </Page>
   );
 }

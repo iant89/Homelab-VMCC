@@ -1,100 +1,107 @@
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import {
+  AlertDialog, Button, Card, Checkbox, DescriptionList, Dialog, EmptyState, Input, MessageStrip, Page, PasswordInput, Select,
+} from '@enterprise-ui/react';
 import type { PingResult, VmInput, VmSummary } from '../../../shared/types';
 import { api } from '../api';
-import { STATUS_ORDER, ServiceTable, type Sort, type SortKey } from '../components/ServiceTable';
-import { ErrorBox, Field, Modal, Spinner, VmDot } from '../components/ui';
+import { ServiceTable } from '../components/ServiceTable';
+import { ErrorBox, Loading, VmState } from '../components/ui';
 import { useData } from '../store';
 import { useTerminals } from '../terminals';
 import { useToast } from '../toast';
 import { ago, fullTime } from '../util';
-import { groupServices, sortServices } from './Services';
+import { groupServices } from './Services';
+import type { SortState } from '@enterprise-ui/react';
 
 export function VmsPage() {
   const { vms, loaded } = useData();
+  const navigate = useNavigate();
   const [adding, setAdding] = useState(false);
   return (
-    <div className="page">
-      <div className="page-head">
-        <div><h1>Virtual Machines</h1><p className="muted">Hosts managed over SSH</p></div>
-        <button className="btn primary" onClick={() => setAdding(true)}>+ Add VM</button>
-      </div>
-      {!loaded ? <Spinner /> : vms.length === 0 ? <div className="empty">No VMs configured. Add your first VM to start discovering services.</div> : (
+    <Page title="Virtual Machines" subtitle="Hosts managed over SSH" actions={<Button icon="add" onClick={() => setAdding(true)}>Add VM</Button>}>
+      {!loaded ? <Loading /> : vms.length === 0 ? (
+        <EmptyState title="No VMs configured" description="Add your first VM to start discovering services." actions={<Button onClick={() => setAdding(true)}>Add VM</Button>} />
+      ) : (
         <div className="cards">
           {vms.map((v) => (
-            <Link key={v.id} to={`/vms/${v.id}`} className="card vm-card">
-              <div className="vm-card-head"><strong>{v.name}</strong><VmDot state={v.status.state} withLabel /></div>
-              <div className="mono muted">{v.username}@{v.host}:{v.port}</div>
-              <div className="vm-card-stats"><span>{v.serviceCount} services</span><span className="ok-text">{v.runningCount} running</span>{v.failedCount > 0 && <span className="bad-text">{v.failedCount} failed</span>}</div>
+            <Card key={v.id} title={v.name} subtitle={<span className="mono">{v.username}@{v.host}:{v.port}</span>} headerActions={<VmState state={v.status.state} />} onClick={() => navigate(`/vms/${v.id}`)} aria-label={`${v.name}, ${v.status.state}`}>
+              <div className="vm-card-stats"><span>{v.serviceCount} services</span><span>{v.runningCount} running</span>{v.failedCount > 0 && <strong>{v.failedCount} failed</strong>}</div>
               {v.status.state === 'offline' && v.status.error && <div className="stale-note">{v.status.error}</div>}
-            </Link>
+            </Card>
           ))}
         </div>
       )}
       {adding && <VmForm onClose={() => setAdding(false)} />}
-    </div>
+    </Page>
   );
 }
 
 export function VmDetailPage() {
   const { id = '' } = useParams();
   const { vms, services, loaded } = useData();
-  const nav = useNavigate();
+  const navigate = useNavigate();
   const toast = useToast();
   const terminals = useTerminals();
   const [editing, setEditing] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState('');
   const [ping, setPing] = useState<PingResult | null>(null);
-  const [sort, setSort] = useState<Sort>({ key: 'status', dir: 'asc' });
+  const [sort, setSort] = useState<SortState | null>({ columnId: 'status', direction: 'ascending' });
   const vm = vms.find((v) => v.id === id);
-  if (!loaded) return <div className="page"><Spinner /></div>;
-  if (!vm) return <div className="page"><p className="breadcrumb"><Link to="/vms">Virtual Machines</Link></p><ErrorBox>VM not found.</ErrorBox></div>;
-  const mine = sortServices(services.filter((s) => s.vmId === vm.id), sort);
+  if (!loaded) return <Page title="Virtual machine"><Loading /></Page>;
+  if (!vm) return <Page title="VM not found" breadcrumbs={[{ label: 'Virtual Machines', href: '/vms', onClick: (e) => { e.preventDefault(); navigate('/vms'); } }]}><ErrorBox>VM not found.</ErrorBox></Page>;
+  const mine = services.filter((s) => s.vmId === vm.id);
   const act = async (name: string, fn: () => Promise<unknown>, ok: string) => {
     setBusy(name);
     try { await fn(); toast.show('success', ok); } catch (e) { toast.show('error', `${name} failed`, (e as Error).message); } finally { setBusy(''); }
   };
-  const onSort = (k: SortKey) => setSort((s) => ({ key: k, dir: s.key === k && s.dir === 'asc' ? 'desc' : 'asc' }));
-  void STATUS_ORDER;
   return (
-    <div className="page">
-      <p className="breadcrumb"><Link to="/vms">Virtual Machines</Link> / {vm.name}</p>
-      <header className="detail-head">
-        <div>
-          <h1>{vm.name} <VmDot state={vm.status.state} withLabel /></h1>
-          {vm.description && <p className="muted">{vm.description}</p>}
-          <dl className="inline-kv">
-            <dt>SSH</dt><dd className="mono">{vm.username}@{vm.host}:{vm.port}</dd>
-            <dt>Auth</dt><dd>{vm.authMethod}{vm.useSudo ? ' + sudo' : ''}</dd>
-            <dt>Checked</dt><dd title={fullTime(vm.status.checkedAt)}>{ago(vm.status.checkedAt)}</dd>
-            {vm.status.lastOnlineAt && vm.status.state === 'offline' && <><dt>Last online</dt><dd>{ago(vm.status.lastOnlineAt)}</dd></>}
-          </dl>
-          {vm.status.state === 'offline' && <div className="banner warn">Unreachable{vm.status.error ? `: ${vm.status.error}` : ''}. Services below show their last known state.</div>}
-        </div>
-        <div className="detail-actions">
-          <button className="btn primary" disabled={vm.status.state !== 'online'} onClick={() => { terminals.open(vm.id); nav('/terminals'); }}>Open Terminal</button>
-          <button className="btn" disabled={!!busy} onClick={() => act('Refresh', () => api.vms.refresh(vm.id), 'Services refreshed')}>{busy === 'Refresh' ? 'Refreshing…' : '↻ Refresh'}</button>
-          <button className="btn" disabled={!!busy} onClick={() => act('Ping', async () => setPing(await api.vms.ping(vm.id)), 'Ping complete')}>Ping</button>
-          <button className="btn" disabled={!!busy} onClick={() => act('SSH test', () => api.vms.check(vm.id), 'SSH check done')}>Test SSH</button>
-          <button className="btn" onClick={() => setEditing(true)}>Edit</button>
-          <button className="btn danger-ghost" onClick={async () => { if (confirm(`Remove ${vm.name}? Its service inventory and saved service settings will be deleted.`)) { await api.vms.remove(vm.id); nav('/vms'); } }}>Remove</button>
-        </div>
-      </header>
-      {ping && (
-        <div className={`banner ${ping.outcome === 'success' ? 'ok' : 'warn'}`}>
-          <strong>Ping {ping.target}{ping.ip && ping.ip !== ping.target ? ` (${ping.ip})` : ''}:</strong> {ping.message} {ping.received}/{ping.transmitted} received{ping.avgMs !== undefined ? `, avg ${ping.avgMs} ms` : ''}.
-          <button className="link" onClick={() => setPing(null)}>dismiss</button>
-        </div>
-      )}
-      <h2>Services ({mine.length})</h2>
-      {mine.length === 0 ? <div className="empty">No services discovered on this VM yet.</div> : <ServiceTable groups={groupServices(mine, 'none')} sort={sort} onSort={onSort} compact={false} showVm={false} />}
+    <Page
+      title={vm.name}
+      titleAddon={<VmState state={vm.status.state} />}
+      subtitle={vm.description}
+      breadcrumbs={[{ label: 'Virtual Machines', href: '/vms', onClick: (e) => { e.preventDefault(); navigate('/vms'); } }, { label: vm.name }]}
+      actions={
+        <>
+          <Button disabled={vm.status.state !== 'online'} onClick={() => { terminals.open(vm.id); navigate('/terminals'); }}>Open Terminal</Button>
+          <Button variant="secondary" icon="refresh" disabled={!!busy} loading={busy === 'Refresh'} onClick={() => act('Refresh', () => api.vms.refresh(vm.id), 'Services refreshed')}>Refresh</Button>
+          <Button variant="secondary" disabled={!!busy} loading={busy === 'Ping'} onClick={() => act('Ping', async () => setPing(await api.vms.ping(vm.id)), 'Ping complete')}>Ping</Button>
+          <Button variant="secondary" disabled={!!busy} loading={busy === 'SSH test'} onClick={() => act('SSH test', () => api.vms.check(vm.id), 'SSH check done')}>Test SSH</Button>
+          <Button variant="secondary" onClick={() => setEditing(true)}>Edit</Button>
+          <Button variant="destructive" onClick={() => setRemoving(true)}>Remove</Button>
+        </>
+      }
+      headerContent={
+        <>
+          <DescriptionList layout="inline" columns={1} items={[
+            { term: 'SSH', description: <span className="mono">{vm.username}@{vm.host}:{vm.port}</span> },
+            { term: 'Auth', description: `${vm.authMethod}${vm.useSudo ? ' + sudo' : ''}` },
+            { term: 'Checked', description: <span title={fullTime(vm.status.checkedAt)}>{ago(vm.status.checkedAt)}</span> },
+            ...(vm.status.lastOnlineAt && vm.status.state === 'offline' ? [{ term: 'Last online', description: ago(vm.status.lastOnlineAt) }] : []),
+          ]} />
+          {vm.status.state === 'offline' && <MessageStrip tone="warning">Unreachable{vm.status.error ? `: ${vm.status.error}` : ''}. Services below show their last known state.</MessageStrip>}
+        </>
+      }
+    >
+      {ping && <MessageStrip tone={ping.outcome === 'success' ? 'success' : 'warning'} dismissible onDismiss={() => setPing(null)} title={`Ping ${ping.target}${ping.ip && ping.ip !== ping.target ? ` (${ping.ip})` : ''}`}>
+        {ping.message} {ping.received}/{ping.transmitted} received{ping.avgMs !== undefined ? `, avg ${ping.avgMs} ms` : ''}.
+      </MessageStrip>}
+      <h2 className="section-title">Services ({mine.length})</h2>
+      {mine.length === 0
+        ? <EmptyState size="sm" title="No services discovered on this VM yet" />
+        : <ServiceTable groups={groupServices(mine, 'none')} sort={sort} onSortChange={setSort} compact={false} showVm={false} />}
       {editing && <VmForm vm={vm} onClose={() => setEditing(false)} />}
-    </div>
+      <AlertDialog open={removing} onCancel={() => setRemoving(false)} title={`Remove ${vm.name}?`} confirmLabel="Remove" tone="error"
+        onConfirm={async () => { await api.vms.remove(vm.id); navigate('/vms'); }}>
+        Its service inventory and saved service settings will be deleted. The VM itself is not touched.
+      </AlertDialog>
+    </Page>
   );
 }
 
 function VmForm({ vm, onClose }: { vm?: VmSummary; onClose(): void }) {
-  const nav = useNavigate();
+  const navigate = useNavigate();
   const [f, setF] = useState<VmInput>({
     name: vm?.name ?? '', host: vm?.host ?? '', port: vm?.port ?? 22, username: vm?.username ?? '', authMethod: vm?.authMethod ?? 'key',
     privateKeyPath: vm?.privateKeyPath ?? '~/.ssh/id_ed25519', useSudo: vm?.useSudo ?? false, serviceHost: vm?.serviceHost ?? '', description: vm?.description ?? '',
@@ -109,28 +116,29 @@ function VmForm({ vm, onClose }: { vm?: VmSummary; onClose(): void }) {
     if (f.authMethod === 'password' && secret) body.password = secret;
     if (f.authMethod === 'key' && secret) body.passphrase = secret;
     try {
-      if (vm) await api.vms.update(vm.id, body); else { const c = await api.vms.create(body); nav(`/vms/${c.id}`); }
+      if (vm) await api.vms.update(vm.id, body); else { const c = await api.vms.create(body); navigate(`/vms/${c.id}`); }
       onClose();
     } catch (e) { setErr((e as Error).message); } finally { setSaving(false); }
   };
   return (
-    <Modal title={vm ? `Edit ${vm.name}` : 'Add VM'} onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" onClick={save} disabled={saving || !f.name || !f.host || !f.username}>{saving ? 'Saving…' : 'Save'}</button></>}>
-      <div className="grid2">
-        <Field label="Display name"><input value={f.name} onChange={(e) => set('name', e.target.value)} autoFocus /></Field>
-        <Field label="Hostname or IP"><input value={f.host} onChange={(e) => set('host', e.target.value)} /></Field>
-        <Field label="SSH port"><input inputMode="numeric" value={f.port} onChange={(e) => set('port', Number(e.target.value.replace(/\D/g, '')) || 22)} /></Field>
-        <Field label="Username"><input value={f.username} onChange={(e) => set('username', e.target.value)} /></Field>
-        <Field label="Authentication">
-          <select value={f.authMethod} onChange={(e) => set('authMethod', e.target.value as VmInput['authMethod'])}><option value="key">Private key</option><option value="password">Password</option><option value="agent">SSH agent</option></select>
-        </Field>
-        {f.authMethod === 'key' && <Field label="Private key path (on the control center)"><input value={f.privateKeyPath ?? ''} onChange={(e) => set('privateKeyPath', e.target.value)} /></Field>}
-        {f.authMethod !== 'agent' && <Field label={f.authMethod === 'key' ? 'Key passphrase (optional)' : 'Password'} hint={vm ? 'Leave blank to keep the stored value' : undefined}><input type="password" autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} /></Field>}
-        <Field label="Service host (optional)" hint="Hostname used in service URLs; defaults to the SSH host"><input value={f.serviceHost ?? ''} onChange={(e) => set('serviceHost', e.target.value)} /></Field>
+    <Dialog open onClose={onClose} title={vm ? `Edit ${vm.name}` : 'Add VM'} size="lg"
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={save} loading={saving} disabled={!f.name || !f.host || !f.username}>Save</Button></>}>
+      <div className="form-stack">
+        <div className="grid2">
+          <Input label="Display name" required value={f.name} onChange={(e) => set('name', e.target.value)} autoFocus />
+          <Input label="Hostname or IP" required value={f.host} onChange={(e) => set('host', e.target.value)} />
+          <Input label="SSH port" inputMode="numeric" value={String(f.port ?? 22)} onChange={(e) => set('port', Number(e.target.value.replace(/\D/g, '')) || 22)} />
+          <Input label="Username" required value={f.username} onChange={(e) => set('username', e.target.value)} />
+          <Select label="Authentication" value={f.authMethod ?? 'key'} onChange={(v) => set('authMethod', (v ?? 'key') as VmInput['authMethod'])} options={[{ value: 'key', label: 'Private key' }, { value: 'password', label: 'Password' }, { value: 'agent', label: 'SSH agent' }]} />
+          {f.authMethod === 'key' && <Input label="Private key path (on the control center)" value={f.privateKeyPath ?? ''} onChange={(e) => set('privateKeyPath', e.target.value)} />}
+          {f.authMethod !== 'agent' && <PasswordInput label={f.authMethod === 'key' ? 'Key passphrase (optional)' : 'Password'} description={vm ? 'Leave blank to keep the stored value' : undefined} autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} />}
+          <Input label="Service host (optional)" description="Hostname used in service URLs; defaults to the SSH host" value={f.serviceHost ?? ''} onChange={(e) => set('serviceHost', e.target.value)} />
+        </div>
+        <Input label="Description" value={f.description ?? ''} onChange={(e) => set('description', e.target.value)} />
+        <Checkbox label="Use sudo -n" description="For start/stop/restart/enable/disable and journal access" checked={!!f.useSudo} onChange={(c) => set('useSudo', c)} />
+        <p className="muted">Credentials are stored on the control center host only and are never sent back to the browser. Host keys are pinned on first connection.</p>
+        {err && <ErrorBox>{err}</ErrorBox>}
       </div>
-      <Field label="Description"><input value={f.description ?? ''} onChange={(e) => set('description', e.target.value)} /></Field>
-      <label className="check"><input type="checkbox" checked={!!f.useSudo} onChange={(e) => set('useSudo', e.target.checked)} /> Use <code>sudo -n</code> for start/stop/restart/enable/disable and journal access</label>
-      <p className="muted">Credentials are stored on the control center host only and are never sent back to the browser. Host keys are pinned on first connection.</p>
-      {err && <ErrorBox>{err}</ErrorBox>}
-    </Modal>
+    </Dialog>
   );
 }
