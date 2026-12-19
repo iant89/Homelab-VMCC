@@ -59,9 +59,13 @@ export async function discoverUnits(t: Transport): Promise<DiscoveredUnit[]> {
     t.exec([...SYSTEMCTL, 'list-unit-files', '--type=service', '--no-legend', '--no-pager', '--plain', '--full'], { timeoutMs: 30000 }),
   ]);
   if (units.code !== 0 && !units.stdout) throw new Error(`systemctl list-units failed: ${units.stderr.trim() || `exit ${units.code}`}`);
-  const fileStates = parseUnitFiles(files.stdout);
+  return reconcileUnitLists(units.stdout, files.stdout);
+}
+
+export function reconcileUnitLists(units: string, files: string): DiscoveredUnit[] {
+  const fileStates = parseUnitFiles(files);
   const result = new Map<string, DiscoveredUnit>();
-  for (const r of parseListUnits(units.stdout)) {
+  for (const r of parseListUnits(units)) {
     if (!isValidUnit(r.unit) || r.unit.includes('@.') || r.load === 'not-found') continue;
     result.set(r.unit, {
       unitName: r.unit, description: r.desc || r.unit, loadState: r.load, activeState: r.active, subState: r.sub,

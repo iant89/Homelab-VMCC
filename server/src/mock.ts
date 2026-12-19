@@ -128,6 +128,7 @@ export class MockTransport implements Transport {
     const units = unitsFor(this.vm);
     const [cmd, sub, ...rest] = argv;
     if (cmd === 'true') return ok();
+    if (cmd === 'uname' && sub === '-sm' && !rest.length) return ok('Linux x86_64\n');
     if (cmd === 'journalctl') return ok(this.journal(argv, 'exec').join('\n') + '\n');
     if (cmd !== 'systemctl') return { stdout: '', stderr: `mock: unsupported command ${cmd}`, code: 127 };
 
