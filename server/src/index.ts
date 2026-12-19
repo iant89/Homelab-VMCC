@@ -25,6 +25,7 @@ app.use((req, res, next) => {
   if (req.method !== 'GET' && !originAllowed(req)) return res.status(403).json({ error: 'Cross-origin request rejected' });
   next();
 });
+app.get('/healthz', (_req, res) => res.status(200).json({ status: 'ok' }));
 
 const snapshot = (): Snapshot => ({ services: registry.list(), vms: registry.vmSummaries(), summary: registry.summary() });
 
@@ -76,7 +77,6 @@ if (fs.existsSync(webDist)) {
   // Keep container health checks successful even when the frontend build was omitted.
   app.get('/', (_req, res) => res.status(200).type('text/plain').send('VM Control Center API is running; frontend build is unavailable.'));
 }
-app.get('/healthz', (_req, res) => res.status(200).json({ status: 'ok' }));
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
