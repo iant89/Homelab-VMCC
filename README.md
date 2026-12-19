@@ -8,7 +8,7 @@ Manage a fleet of Linux VMs over SSH: VM inventory, a **unified Services overvie
 npm install
 npm run dev:demo     # simulated VMs (incl. one that goes offline) — no SSH needed; UI on http://localhost:5173
 npm run dev          # real VMs: add them under "Virtual Machines"
-npm run build && npm start   # production: API + built UI on http://127.0.0.1:4000
+npm run build && npm start   # production: API + built UI on http://0.0.0.0:4000
 npm run typecheck && npm test -w server
 ```
 
@@ -25,9 +25,9 @@ The script first runs a read-only freshness check: if `vendor/` already holds a 
 The vendored build includes two additions that live on the library's `m3/log-viewer` branch (not yet merged): the `LogViewer` component and `DropdownMenu`'s `presentation="auto"` bottom-sheet mode. Only xterm.js sessions (a real PTY) remain app-specific; the library's `Terminal` is a command console.
 
 Config/state lives in `data/` (JSON files, no database): `vms.json`, `registry.json` (discovered state), `service-meta.json` (user-defined metadata), `settings.json`, `known-hosts.json`.
-Env: `PORT` (4000), `HOST` (127.0.0.1), `VMCC_DATA_DIR`, `VMCC_DEMO=1`, `VMCC_ALLOWED_ORIGINS`.
+Env: `PORT` (4000), `HOST` (0.0.0.0), `VMCC_DATA_DIR`, `VMCC_DEMO=1`, `VMCC_ALLOWED_ORIGINS`.
 
-> The API has no login of its own. It binds to localhost by default; put it behind an authenticating reverse proxy before exposing it. Mutating requests and terminal WebSockets are same-origin checked.
+> The API has no login of its own. It listens on all network interfaces by default so container platforms and external health checks can reach it. Restrict access with a firewall or an authenticating reverse proxy before exposing it publicly. Mutating requests and terminal WebSockets are same-origin checked.
 
 ## Services feature
 
