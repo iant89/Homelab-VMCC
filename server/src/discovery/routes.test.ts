@@ -12,6 +12,90 @@ import { DiscoveryJobs } from './jobs.js';
 import { discoveryRouter } from './routes.js';
 import { openDiscoveryDatabase } from './storage.js';
 
+test('Proxmox connection targets use their own validated namespace in job submission', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vmcc-discovery-proxmox-route-'));
+  const db = openDiscoveryDatabase(dir);
+  const connectionTarget = 'proxmox:01234567-89ab-cdef-0123-456789abcdef';
+  const jobs = new DiscoveryJobs(db, new Map([['proxmox', { run: async () => [] }]]));
+  const app = express();
+  app.use(express.json());
+  app.use('/api/discovery', discoveryRouter(jobs, id => id === connectionTarget, () => {},
+    () => ({ mode: 'proxmox', targets: [{ id: connectionTarget, name: 'PVE', providers: ['proxmox'] }] })));
+  const errors: ErrorRequestHandler = (err, _req, res, next) => {
+    if (err instanceof ZodError) res.sendStatus(400);
+    else next(err);
+  };
+  app.use(errors);
+  const server = app.listen(0, '127.0.0.1');
+  t.after(async () => {
+    await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/discovery`;
+  const create = (targetId: string) => fetch(`${base}/jobs`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetId, providers: ['proxmox'] }),
+  });
+  assert.equal((await create(connectionTarget)).status, 202);
+  assert.equal((await create('proxmox:not-a-uuid')).status, 400);
+});
+
+test('guest OS discovery requires its configured SSH mapping and links the separate job back to the guest', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vmcc-discovery-guest-route-'));
+  const db = openDiscoveryDatabase(dir);
+  const pveTarget = 'proxmox:01234567-89ab-cdef-0123-456789abcdef';
+  const guestRows: Observation[] = [
+    { kind: 'proxmox-cluster', nativeKey: 'cluster', detected: { connectionName: 'PVE' } },
+    { kind: 'proxmox-node', nativeKey: 'node:pve-a', parentNativeKey: 'cluster', detected: { nodeName: 'pve-a', status: 'online' } },
+    { kind: 'proxmox-guest', nativeKey: 'qemu:101', parentNativeKey: 'node:pve-a', detected: { guestType: 'qemu', vmid: '101', nodeName: 'pve-a', name: 'web', status: 'running' } },
+    { kind: 'proxmox-guest', nativeKey: 'lxc:102', parentNativeKey: 'node:pve-a', detected: { guestType: 'lxc', vmid: '102', nodeName: 'pve-a', name: 'dns', status: 'stopped' } },
+  ];
+  const jobs = new DiscoveryJobs(db, new Map([
+    ['proxmox', { run: async () => guestRows }],
+    ['platform', { appliesTo: (id: string) => id === 'ssh-vm', run: async () => [{ kind: 'platform', nativeKey: 'host', detected: { os: 'linux', architecture: 'x86_64' } }] }],
+    ['systemd', { appliesTo: (id: string) => id === 'ssh-vm', run: async () => [] }],
+  ]));
+  const app = express();
+  app.use(express.json());
+  app.use('/api/discovery', discoveryRouter(jobs, id => id === pveTarget || id === 'ssh-vm', () => { void jobs.drain(); },
+    () => ({ mode: 'mixed', targets: [] }), undefined, undefined,
+    (target, key) => target === pveTarget && key === 'qemu:101'
+      ? { targetId: 'ssh-vm', targetName: 'SSH guest', providers: ['platform', 'systemd'] } : undefined));
+  const errors: ErrorRequestHandler = (err, _req, res, next) => {
+    if (err instanceof ZodError) res.sendStatus(400);
+    else next(err);
+  };
+  app.use(errors);
+  const server = app.listen(0, '127.0.0.1');
+  t.after(async () => {
+    await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/discovery`;
+  const post = (url: string, body: unknown = {}) => fetch(`${base}${url}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const created = await post('/jobs', { targetId: pveTarget, providers: ['proxmox'] });
+  assert.equal(created.status, 202);
+  const parentId = (await created.json()).job.id as string;
+  await jobs.drain();
+  const guestId = jobs.readInventory(parentId)!.find(row => row.native_key === 'qemu:101')!.resource_id;
+  const childResponse = await post(`/jobs/${parentId}/inventory/${guestId}/guest-discovery`);
+  assert.equal(childResponse.status, 202);
+  const childId = (await childResponse.json()).job.job.id as string;
+  await jobs.drain();
+  assert.deepEqual(jobs.read(childId)?.stages.map(stage => stage.provider_id), ['platform', 'systemd']);
+  assert.equal(jobs.readInventory(childId)![0].relationships[0]?.relatedResourceId, guestId);
+  assert.equal(jobs.readInventory(parentId)!.find(row => row.resource_id === guestId)?.guestDiscoveryJobs?.[0].jobId, childId);
+  const unmappedGuest = jobs.readInventory(parentId)!.find(row => row.native_key === 'lxc:102')!;
+  const unauthorized = await post(`/jobs/${parentId}/inventory/${unmappedGuest.resource_id}/guest-discovery`);
+  assert.equal(unauthorized.status, 403);
+});
+
 test('REST submission persists before waking the worker; reads do not drive progress', async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'vmcc-discovery-http-'));
   const db = openDiscoveryDatabase(dir);

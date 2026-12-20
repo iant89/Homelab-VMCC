@@ -53,7 +53,15 @@ export class ProxmoxManager {
     const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
       const req = lib.request(url, { method, agent, headers: { Authorization: `PVEAPIToken=${c.tokenId}=${c.tokenSecret}`, Accept: 'application/json' }, timeout: 15000 }, (res) => {
         let body = '';
-        res.setEncoding('utf8'); res.on('data', (chunk) => { body += chunk; });
+        let bytes = 0;
+        res.setEncoding('utf8'); res.on('data', (chunk: string) => {
+          bytes += Buffer.byteLength(chunk);
+          if (bytes > 1024 * 1024) {
+            req.destroy(new Error('Proxmox response exceeded its size limit'));
+            return;
+          }
+          body += chunk;
+        });
         res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
       });
       req.on('timeout', () => req.destroy(new Error('Proxmox API request timed out')));
@@ -85,6 +93,47 @@ export class ProxmoxManager {
       ];
     }));
     return all.flat().sort((a, b) => a.vmid - b.vmid);
+  }
+  /** Bounded, read-only snapshot for the discovery provider. */
+  async discoverySnapshot(id: string): Promise<unknown> {
+    const c = this.get(id);
+    const nodes = await this.request<Array<{ node: string; status?: string }>>(c, '/nodes');
+    if (!Array.isArray(nodes) || nodes.length > 64 || nodes.some(item => !item || typeof item.node !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(item.node))) {
+      throw new Error('Proxmox node list is invalid or exceeded its limit');
+    }
+    if (new Set(nodes.map(item => item.node)).size !== nodes.length) throw new Error('Proxmox returned duplicate nodes');
+    const guestsByNode: unknown[][] = Array.from({ length: nodes.length }, () => []);
+    const warnings = new Set<string>();
+    let next = 0;
+    const worker = async () => {
+      while (true) {
+        const index = next++;
+        if (index >= nodes.length) return;
+        const node = nodes[index].node;
+        const [qemuResult, lxcResult] = await Promise.allSettled([
+          this.request<unknown>(c, `/nodes/${encodeURIComponent(node)}/qemu`),
+          this.request<unknown>(c, `/nodes/${encodeURIComponent(node)}/lxc`),
+        ]);
+        const qemu = qemuResult.status === 'fulfilled' && Array.isArray(qemuResult.value) ? qemuResult.value : [];
+        const lxc = lxcResult.status === 'fulfilled' && Array.isArray(lxcResult.value) ? lxcResult.value : [];
+        if (qemuResult.status === 'rejected' || !Array.isArray(qemuResult.status === 'fulfilled' ? qemuResult.value : undefined) ||
+            lxcResult.status === 'rejected' || !Array.isArray(lxcResult.status === 'fulfilled' ? lxcResult.value : undefined)) {
+          warnings.add('guest_inventory_incomplete');
+        }
+        if (qemu.length + lxc.length > 1935) throw new Error('Proxmox guest inventory exceeded its per-node limit');
+        const nodeGuests = [
+          ...qemu.map((g: any) => ({ node, type: 'qemu', vmid: g.vmid, name: g.name || `VM ${g.vmid}`, status: g.status, cpus: g.cpus, maxmem: g.maxmem, maxdisk: g.maxdisk })),
+          ...lxc.map((g: any) => ({ node, type: 'lxc', vmid: g.vmid, name: g.name || `Container ${g.vmid}`, status: g.status, cpus: g.cpus, maxmem: g.maxmem, maxdisk: g.maxdisk })),
+        ];
+        const existingCount = guestsByNode.reduce((total, current) => total + current.length, 0);
+        if (existingCount + nodeGuests.length > 1935) throw new Error('Proxmox inventory exceeded its guest limit');
+        guestsByNode[index] = nodeGuests;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, nodes.length) }, worker));
+    const guests = guestsByNode.flat();
+    if (guests.length > 1935 || guests.length + nodes.length + 1 > 2000) throw new Error('Proxmox inventory exceeded its resource limit');
+    return { connectionName: c.name, nodes, guests, ...(warnings.size ? { warnings: [...warnings] } : {}) };
   }
   async action(id: string, node: string, type: 'qemu' | 'lxc', vmid: number, action: 'start' | 'shutdown' | 'reboot') {
     const c = this.get(id);

@@ -8,7 +8,7 @@ import { overridesSchema } from './inventory.js';
 import { DiscoveryJobs, DiscoveryQueueFull } from './jobs.js';
 
 const createSchema = z.object({
-  targetId: z.string().regex(VM_ID_RE),
+  targetId: z.string().refine(id => VM_ID_RE.test(id) || /^proxmox:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id), 'Invalid discovery target ID'),
   providers: z.array(z.string().min(1).max(64)).min(1).max(16)
     .refine(ids => new Set(ids).size === ids.length, 'Duplicate providers'),
 }).strict();
@@ -31,8 +31,9 @@ function systemdUnit(row: Row) {
 }
 
 export function discoveryRouter(jobs: DiscoveryJobs, targetExists: (id: string) => boolean, wake: () => void,
-  targets: () => { mode: 'demo' | 'ssh'; targets: { id: string; name: string; providers?: string[] }[] },
-  probe?: (url: string) => Promise<ProbeDecision>, catalog?: Pick<ServiceRegistry, 'importSystemdService'> & { get(id: string): { id: string } | undefined }) {
+  targets: () => { mode: 'demo' | 'ssh' | 'proxmox' | 'mixed'; targets: { id: string; name: string; providers?: string[] }[] },
+  probe?: (url: string) => Promise<ProbeDecision>, catalog?: Pick<ServiceRegistry, 'importSystemdService'> & { get(id: string): { id: string } | undefined },
+  guestSshTarget?: (proxmoxTargetId: string, guestNativeKey: string) => { targetId: string; targetName: string; providers: string[] } | undefined) {
   const router = Router();
   router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
@@ -72,7 +73,34 @@ export function discoveryRouter(jobs: DiscoveryJobs, targetExists: (id: string) 
       ...row,
       managedServiceId: row.kind === 'systemd-service' && row.provider_id === 'systemd'
         ? catalog?.get(ServiceRegistry.idOf(row.target_id, row.native_key))?.id : undefined,
+      guestSshTarget: row.kind === 'proxmox-guest' ? guestSshTarget?.(row.target_id, row.native_key) : undefined,
     })) });
+  });
+
+  router.post('/jobs/:id/inventory/:resourceId/guest-discovery', (req, res) => {
+    z.object({}).strict().parse(req.body);
+    const parentJobId = jobId.parse(req.params.id);
+    const resourceId = resourceIdSchema.parse(req.params.resourceId);
+    const parent = jobs.read(parentJobId);
+    if (!parent || !targetExists(parent.job.target_id)) return res.status(404).json({ error: 'Proxmox discovery job not found for an authorized connection' });
+    if (!['succeeded', 'partial'].includes(parent.job.state)) return res.status(409).json({ error: 'Wait for Proxmox inventory to finish successfully before starting guest OS discovery' });
+    const row = jobs.readInventory(parentJobId)?.find(resource => resource.resource_id === resourceId);
+    if (!row || row.kind !== 'proxmox-guest' || row.provider_id !== 'proxmox') return res.status(404).json({ error: 'Proxmox guest not found in this job' });
+    const mapping = guestSshTarget?.(row.target_id, row.native_key);
+    if (!mapping || !targetExists(mapping.targetId)) return res.status(403).json({ error: 'No explicitly authorized SSH target is mapped to this guest' });
+    if (mapping.providers.some(provider => !jobs.hasProvider(provider) || !jobs.providerApplies(provider, mapping.targetId))) {
+      return res.status(403).json({ error: 'The mapped SSH target is not currently eligible for discovery' });
+    }
+    try {
+      const childJobId = jobs.createGuestTargetJob(parentJobId, resourceId, mapping.targetId, mapping.providers);
+      res.location(`/api/discovery/jobs/${childJobId}`).status(202).json({
+        job: jobs.read(childJobId), guest: { resourceId, targetId: mapping.targetId, targetName: mapping.targetName },
+      });
+      wake();
+    } catch (error) {
+      if (error instanceof DiscoveryQueueFull) return res.status(429).json({ error: error.message });
+      throw error;
+    }
   });
 
   router.post('/jobs/:id/inventory/:resourceId/overrides', (req, res) => {

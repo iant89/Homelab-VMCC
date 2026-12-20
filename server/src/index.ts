@@ -5,12 +5,13 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { AppSettings, Snapshot } from '../../shared/types.js';
-import { discoveryAllowlist, discoveryTargetAllowed } from './discovery/targets.js';
+import { discoveryAllowlist, discoveryTargetAllowed, proxmoxDiscoveryAllowlist, proxmoxGuestSshMappings } from './discovery/targets.js';
 import { hub } from './hub.js';
 import { HttpError, ServiceRegistry } from './registry.js';
 import { servicesRouter } from './routes/services.js';
 import { vmsRouter } from './routes/vms.js';
 import { proxmoxRouter } from './routes/proxmox.js';
+import { proxmoxManager } from './proxmox.js';
 import { originAllowed } from './security.js';
 import { settingsStore } from './settings.js';
 import { attachTerminals } from './terminal.js';
@@ -47,40 +48,68 @@ app.use('/api/vms', vmsRouter(vms, registry));
 app.use('/api/services', servicesRouter(registry, vms));
 app.use('/api/proxmox', proxmoxRouter());
 
-// Real SSH discovery is disabled unless the operator explicitly lists target IDs.
+// Discovery is disabled by default; SSH VMs and Proxmox connections have independent operator allowlists.
 let wakeDiscovery: (() => void) | undefined;
 const discoveryDemo = process.env.VMCC_DISCOVERY_DEMO === '1' && process.env.VMCC_DEMO === '1';
 const discoverySshIds = discoveryAllowlist(process.env.VMCC_DISCOVERY_SSH_TARGETS);
-if (discoveryDemo || (!process.env.VMCC_DEMO && discoverySshIds.size)) {
+const configuredProxmoxIds = proxmoxDiscoveryAllowlist(process.env.VMCC_DEMO ? undefined : process.env.VMCC_DISCOVERY_PROXMOX_CONNECTIONS);
+const savedProxmoxIds = new Set(proxmoxManager.list().map(connection => connection.id));
+const discoveryProxmoxIds = new Set([...configuredProxmoxIds].filter(id => savedProxmoxIds.has(id)));
+const sshTargetExists = (id: string) => discoveryTargetAllowed(id, vms.get(id), discoveryDemo, discoverySshIds);
+const guestSshMappings = new Map<string, { targetId: string; targetName: string; providers: string[] }>();
+for (const mapping of proxmoxGuestSshMappings(process.env.VMCC_DEMO ? undefined : process.env.VMCC_DISCOVERY_PROXMOX_GUEST_SSH_TARGETS)) {
+  const vm = vms.get(mapping.targetId);
+  if (discoveryProxmoxIds.has(mapping.connectionId) && vm && sshTargetExists(mapping.targetId)) {
+    guestSshMappings.set(`${mapping.connectionId}:${mapping.guestType}:${mapping.vmid}`, {
+      targetId: mapping.targetId, targetName: vm.name, providers: ['platform', 'systemd'],
+    });
+  }
+}
+const proxmoxConnectionId = (targetId: string) => targetId.startsWith('proxmox:') ? targetId.slice('proxmox:'.length) : '';
+const proxmoxTargetExists = (targetId: string) => {
+  const id = proxmoxConnectionId(targetId);
+  return !!id && discoveryProxmoxIds.has(id) && proxmoxManager.list().some(connection => connection.id === id);
+};
+const targetExists = (id: string) => sshTargetExists(id) || (!process.env.VMCC_DEMO && proxmoxTargetExists(id));
+const guestSshTarget = (targetId: string, guestNativeKey: string) => {
+  const connectionId = proxmoxConnectionId(targetId);
+  return connectionId && proxmoxTargetExists(targetId) ? guestSshMappings.get(`${connectionId}:${guestNativeKey}`) : undefined;
+};
+if (discoveryDemo || (!process.env.VMCC_DEMO && (discoverySshIds.size || discoveryProxmoxIds.size))) {
   const { openDiscoveryDatabase } = await import('./discovery/storage.js');
   const { DiscoveryJobs } = await import('./discovery/jobs.js');
   const { discoveryRouter } = await import('./discovery/routes.js');
   const db = openDiscoveryDatabase(discoveryDemo ? path.join(DATA_DIR, 'demo') : DATA_DIR);
-  const targetExists = (id: string) => discoveryTargetAllowed(id, vms.get(id), discoveryDemo, discoverySshIds);
   const { linuxProviders } = await import('./discovery/linux.js');
   const transportFor = (id: string) => {
     const vm = vms.get(id);
-    if (!vm || !discoveryTargetAllowed(id, vm, discoveryDemo, discoverySshIds)) throw new Error('Discovery target unavailable');
+    if (!vm || !sshTargetExists(id)) throw new Error('Discovery target unavailable');
     return vms.transport(vm);
   };
-  const providers = linuxProviders(transportFor);
+  const providers = linuxProviders(transportFor, sshTargetExists);
   const dockerIds = discoveryAllowlist(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_DOCKER_TARGETS,
     () => console.warn('[discovery] Docker discovery disabled: VMCC_DISCOVERY_DOCKER_TARGETS must contain registered VM IDs separated by commas.'));
   if (dockerIds.size) {
     const { dockerProvider } = await import('./discovery/docker.js');
-    providers.set('docker', dockerProvider(transportFor, id => dockerIds.has(id) && targetExists(id)));
+    providers.set('docker', dockerProvider(transportFor, id => dockerIds.has(id) && sshTargetExists(id)));
+  }
+  const podmanIds = discoveryAllowlist(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_PODMAN_TARGETS,
+    () => console.warn('[discovery] Podman discovery disabled: VMCC_DISCOVERY_PODMAN_TARGETS must contain registered VM IDs separated by commas.'));
+  if (podmanIds.size) {
+    const { podmanProvider } = await import('./discovery/podman.js');
+    providers.set('podman', podmanProvider(transportFor, id => podmanIds.has(id) && sshTargetExists(id)));
   }
   const networkIds = discoveryAllowlist(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_NETWORK_TARGETS,
     () => console.warn('[discovery] Local network discovery disabled: VMCC_DISCOVERY_NETWORK_TARGETS must contain registered VM IDs separated by commas.'));
   if (networkIds.size) {
     const { networkProvider } = await import('./discovery/network.js');
-    providers.set('network', networkProvider(transportFor, id => networkIds.has(id) && targetExists(id)));
+    providers.set('network', networkProvider(transportFor, id => networkIds.has(id) && sshTargetExists(id)));
   }
   const processIds = discoveryAllowlist(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_PROCESS_TARGETS,
     () => console.warn('[discovery] Process inventory disabled: VMCC_DISCOVERY_PROCESS_TARGETS must contain registered VM IDs separated by commas.'));
   if (processIds.size) {
     const { processProvider } = await import('./discovery/process.js');
-    providers.set('process', processProvider(transportFor, id => processIds.has(id) && targetExists(id)));
+    providers.set('process', processProvider(transportFor, id => processIds.has(id) && sshTargetExists(id)));
   }
   if (discoveryDemo) providers.set('fixture', {
     retryInterrupted: true,
@@ -88,6 +117,10 @@ if (discoveryDemo || (!process.env.VMCC_DEMO && discoverySshIds.size)) {
       if (!targetExists(id)) throw new Error('Demo target unavailable');
     },
   });
+  if (discoveryProxmoxIds.size) {
+    const { proxmoxDiscoveryProvider } = await import('./discovery/proxmox.js');
+    providers.set('proxmox', proxmoxDiscoveryProvider(discoveryProxmoxIds, id => proxmoxManager.discoverySnapshot(id)));
+  }
   const { approvedProbeUrls, createEndpointProbe } = await import('./discovery/endpoint-probe.js');
   const probeUrls = approvedProbeUrls(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_TEST_URLS);
   const probe = probeUrls.size ? createEndpointProbe(probeUrls) : undefined;
@@ -98,16 +131,20 @@ if (discoveryDemo || (!process.env.VMCC_DEMO && discoverySshIds.size)) {
     const { httpIdentificationProvider } = await import('./discovery/http-identification.js');
     const inventory = new DiscoveryInventory(db);
     providers.set('http', httpIdentificationProvider(id => inventory.approvedEndpoints(id, probeUrls), probe,
-      id => httpIds.has(id) && targetExists(id)));
+      id => httpIds.has(id) && sshTargetExists(id)));
   }
   const jobs = new DiscoveryJobs(db, providers);
   wakeDiscovery = () => { void jobs.drain().catch(() => console.error('[discovery] worker failed')); };
-  app.use('/api/discovery', discoveryRouter(jobs, targetExists, wakeDiscovery, () => ({
-    mode: discoveryDemo ? 'demo' : 'ssh',
-    targets: vms.list().filter(vm => targetExists(vm.id)).map(({ id, name }) => ({
-      id, name, providers: ['platform', 'systemd', 'docker', 'network', 'process', 'http'].filter(provider => jobs.providerApplies(provider, id)),
-    })),
-  }), probe, registry));
+  app.use('/api/discovery', discoveryRouter(jobs, targetExists, wakeDiscovery, () => {
+    const sshTargets = vms.list().filter(vm => sshTargetExists(vm.id)).map(({ id, name }) => ({
+      id, name, providers: ['platform', 'systemd', 'docker', 'podman', 'network', 'process', 'http'].filter(provider => jobs.providerApplies(provider, id)),
+    }));
+    const pveTargets = proxmoxManager.list().filter(connection => discoveryProxmoxIds.has(connection.id)).map(connection => ({
+      id: `proxmox:${connection.id}`, name: `${connection.name} (Proxmox)`, providers: ['proxmox'],
+    }));
+    const mode = discoveryDemo ? 'demo' : sshTargets.length && pveTargets.length ? 'mixed' : pveTargets.length ? 'proxmox' : 'ssh';
+    return { mode, targets: [...sshTargets, ...pveTargets] };
+  }, probe, registry, guestSshTarget));
 }
 
 

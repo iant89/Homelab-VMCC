@@ -24,7 +24,7 @@ The script first runs a read-only freshness check: if `vendor/` already holds a 
 
 The vendored build includes two additions that live on the library's `m3/log-viewer` branch (not yet merged): the `LogViewer` component and `DropdownMenu`'s `presentation="auto"` bottom-sheet mode. Only xterm.js sessions (a real PTY) remain app-specific; the library's `Terminal` is a command console.
 
-Config/state lives in `data/` (JSON files, no database): `vms.json`, `registry.json` (discovered state), `service-meta.json` (user-defined metadata), `settings.json`, `known-hosts.json`.
+Most app config/state lives in `data/` as JSON (`vms.json`, `registry.json`, `service-meta.json`, `settings.json`, `known-hosts.json`). Discovery jobs and inventory use a separate SQLite database under `data/discovery/`.
 Env: `PORT` (4000), `HOST` (0.0.0.0), `VMCC_DATA_DIR`, `VMCC_DEMO=1`, `VMCC_ALLOWED_ORIGINS`.
 
 > The API has no login of its own. It listens on all network interfaces by default so container platforms and external health checks can reach it. Restrict access with a firewall or an authenticating reverse proxy before exposing it publicly. Mutating requests and terminal WebSockets are same-origin checked.
@@ -34,6 +34,14 @@ Env: `PORT` (4000), `HOST` (0.0.0.0), `VMCC_DATA_DIR`, `VMCC_DEMO=1`, `VMCC_ALLO
 Add a Proxmox VE API endpoint from the **Proxmox** navigation page using a dedicated API token ID (`user@realm!tokenid`) and secret. The integration inventories QEMU VMs and LXC containers and supports start, graceful shutdown, and reboot. Use least-privilege Proxmox ACLs (guest inventory plus VM power-management permissions). API token secrets are stored locally in `data/proxmox.json` with owner-only file permissions and are never returned by the API. Disable TLS verification only for a trusted Proxmox server with a self-signed certificate.
 
 Proxmox inventory and lifecycle controls are separate from **Virtual Machines**: add guests there as SSH hosts to discover systemd services and use terminals inside the guest. Proxmox API integration does not replace or automatically configure SSH access.
+
+### Proxmox Discovery Provider
+
+To expose selected saved connections as Discovery Center targets, set `VMCC_DISCOVERY_PROXMOX_CONNECTIONS` to one or more Proxmox connection UUIDs, separated by commas, then restart VMCC. The connection ID is shown on each Proxmox card. The provider only makes bounded read-only API inventory requests for nodes, QEMU guests, and LXC guests; it never starts, stops, or reboots guests. To enable an explicit SSH path for selected guests, configure `VMCC_DISCOVERY_PROXMOX_GUEST_SSH_TARGETS` mappings to already-registered VM IDs that are separately allowlisted for SSH. The guest detail panel then offers a separate platform/systemd discovery job using that VM's saved SSH settings; addresses and credentials are never inferred from Proxmox. Use a dedicated read-only token/connection for Proxmox discovery when possible. See [discovery setup and limits](docs/discovery-foundation.md#optional-proxmox-inventory-provider) for syntax, safety bounds, and the guest-targeting boundary.
+
+## Podman Discovery Provider
+
+To expose Podman inventory for selected SSH hosts, set `VMCC_DISCOVERY_PODMAN_TARGETS` to registered VM IDs also present in `VMCC_DISCOVERY_SSH_TARGETS`, restart VMCC, then select **Include Podman containers** in Discovery Center. The provider reports the current SSH user's Podman scope (rootless/rootful) and does not use sudo or access another user's container store. See [discovery setup and limits](docs/discovery-foundation.md#optional-podman-inventory-provider) for collected fields and safety boundaries.
 
 ## Services feature
 

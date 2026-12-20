@@ -1,6 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { discoveryAllowlist, discoveryTargetAllowed } from './targets.js';
+import { discoveryAllowlist, discoveryTargetAllowed, proxmoxDiscoveryAllowlist, proxmoxGuestSshMappings } from './targets.js';
+
+test('Proxmox discovery allowlist accepts only registered-connection UUID syntax and fails closed', () => {
+  const id = '01234567-89ab-cdef-0123-456789abcdef';
+  assert.deepEqual([...proxmoxDiscoveryAllowlist(id)], [id]);
+  for (const input of [`${id},bad`, `${id},`, `${id},,${id}`, 'https://pve.example']) {
+    const warnings: string[] = [];
+    assert.equal(proxmoxDiscoveryAllowlist(input, warning => warnings.push(warning)).size, 0);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Proxmox discovery disabled/);
+    assert.ok(!warnings[0].includes(input));
+  }
+});
+
+test('guest SSH mappings require exact Proxmox guest identity and registered-style VM target IDs', () => {
+  const connection = '01234567-89ab-cdef-0123-456789abcdef';
+  assert.deepEqual(proxmoxGuestSshMappings(`${connection}:qemu:101=linux-vm,${connection}:lxc:102=dns`), [
+    { connectionId: connection, guestType: 'qemu', vmid: '101', targetId: 'linux-vm' },
+    { connectionId: connection, guestType: 'lxc', vmid: '102', targetId: 'dns' },
+  ]);
+  for (const input of [`${connection}:qemu:101=10.0.0.2`, `${connection}:qemu:101=linux-vm,${connection}:qemu:101=other`, `${connection}:qemu:0=linux-vm`]) {
+    const warnings: string[] = [];
+    assert.deepEqual(proxmoxGuestSshMappings(input, warning => warnings.push(warning)), []);
+    assert.equal(warnings.length, 1);
+    assert.ok(!warnings[0].includes(input));
+  }
+});
 
 test('SSH discovery is default-deny and demo mode cannot authorize real targets', () => {
   assert.equal(discoveryAllowlist(undefined).size, 0);

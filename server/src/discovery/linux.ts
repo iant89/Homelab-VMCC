@@ -3,11 +3,13 @@ import type { Transport } from '../transport.js';
 import { collectDiscoveryOutput as collect } from './collect.js';
 import type { DiscoveryProvider } from './jobs.js';
 
-export function linuxProviders(transportFor: (targetId: string) => Pick<Transport, 'exec'>): Map<string, DiscoveryProvider> {
+export function linuxProviders(transportFor: (targetId: string) => Pick<Transport, 'exec'>,
+  appliesTo: (targetId: string) => boolean = () => true): Map<string, DiscoveryProvider> {
   const systemctl = ['env', 'LC_ALL=C', 'TZ=UTC', 'systemctl'];
   const flags = ['--type=service', '--no-legend', '--no-pager', '--plain', '--full'];
   return new Map<string, DiscoveryProvider>([
     ['platform', {
+      appliesTo,
       retryInterrupted: true,
       async run(targetId) {
         const output = await collect(transportFor(targetId), ['uname', '-sm'], 256);
@@ -17,6 +19,7 @@ export function linuxProviders(transportFor: (targetId: string) => Pick<Transpor
       },
     }],
     ['systemd', {
+      appliesTo,
       retryInterrupted: true,
       async run(targetId) {
         const transport = transportFor(targetId);
