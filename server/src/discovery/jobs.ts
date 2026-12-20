@@ -5,7 +5,13 @@ import { DiscoveryInventory, validateObservations, type Observation, type Resour
 type State = 'queued' | 'running' | 'paused' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
 type Job = { id: string; target_id: string; state: State; requested_action: 'pause' | 'cancel' | null };
 type Stage = { position: number; provider_id: string; attempts: number; state: string };
-export type DiscoveryProvider = { appliesTo?(targetId: string): boolean; retryInterrupted?: boolean; run(targetId: string): Promise<void | readonly Observation[]> };
+export type DiscoveryProviderResult = { observations: readonly Observation[]; partial?: boolean };
+export type DiscoveryProvider = {
+  appliesTo?(targetId: string): boolean;
+  retryInterrupted?: boolean;
+  run(targetId: string): Promise<void | readonly Observation[]>;
+  runWithStatus?(targetId: string): Promise<DiscoveryProviderResult>;
+};
 const MAX_ATTEMPTS = 2;
 const MAX_ACTIVE = 100;
 
@@ -35,16 +41,24 @@ export class DiscoveryJobs {
         new Set(providers).size !== providers.length || providers.some(id => !this.providerApplies(id, targetId))) {
       throw new Error('Invalid discovery target or provider selection');
     }
+    return this.tx(() => this.insertJob(targetId, providers));
+  }
+
+  createGuestTargetJob(parentJobId: string, guestResourceId: number, targetId: string, providers: readonly string[]): string {
+    if (!targetId || targetId.length > 128 || !providers.length || providers.length > 16 ||
+        new Set(providers).size !== providers.length || providers.some(id => !this.providerApplies(id, targetId))) {
+      throw new Error('Invalid discovery target or provider selection');
+    }
     return this.tx(() => {
-      const count = this.db.prepare("SELECT count(*) AS total FROM jobs WHERE state IN ('queued','running','paused')").get()?.total;
-      if (Number(count) >= MAX_ACTIVE) throw new DiscoveryQueueFull('Discovery queue is full');
-      const id = randomUUID();
-      const now = Date.now();
-      this.db.prepare("INSERT INTO jobs VALUES (?, ?, 'queued', NULL, ?, ?)").run(id, targetId, now, now);
-      const insert = this.db.prepare("INSERT INTO stages (job_id, position, provider_id, state) VALUES (?, ?, ?, 'pending')");
-      providers.forEach((provider, position) => insert.run(id, position, provider));
-      this.event(id, 'queued');
-      return id;
+      const parent = this.job(parentJobId);
+      if (!parent || !['succeeded', 'partial'].includes(parent.state)) throw new Error('Parent Proxmox job is not ready');
+      const guest = this.db.prepare(`SELECT 1 FROM observations o JOIN resources r ON r.id = o.resource_id
+        WHERE o.job_id = ? AND r.id = ? AND r.provider_id = 'proxmox' AND r.kind = 'proxmox-guest'`).get(parentJobId, guestResourceId);
+      if (!guest) throw new Error('Proxmox guest is not part of the parent job');
+      const childJobId = this.insertJob(targetId, providers);
+      this.db.prepare(`INSERT INTO guest_target_mappings (child_job_id, parent_job_id, guest_resource_id, ssh_target_id, created_at)
+        VALUES (?, ?, ?, ?, ?)`).run(childJobId, parentJobId, guestResourceId, targetId, Date.now());
+      return childJobId;
     });
   }
 
@@ -118,12 +132,19 @@ export class DiscoveryJobs {
         const { job, stage } = next;
         const handler = this.handlers.get(stage.provider_id);
         let code = 'stage_succeeded';
+        let partial = false;
         let observations: Observation[] = [];
         if (!handler || !this.providerApplies(stage.provider_id, job.target_id)) code = 'provider_unavailable';
         else {
           try {
-            const result = await handler.run(job.target_id);
-            if (result !== undefined) observations = validateObservations(result);
+            if (handler.runWithStatus) {
+              const result = await handler.runWithStatus(job.target_id);
+              observations = validateObservations(result.observations);
+              partial = result.partial === true;
+            } else {
+              const result = await handler.run(job.target_id);
+              if (result !== undefined) observations = validateObservations(result);
+            }
           } catch { code = 'stage_failed'; }
         }
         this.tx(() => {
@@ -131,6 +152,7 @@ export class DiscoveryJobs {
             jobId: job.id, position: stage.position, targetId: job.target_id, providerId: stage.provider_id,
           }, observations);
           this.setStage(job.id, stage.position, code === 'stage_succeeded' ? 'succeeded' : 'failed', code);
+          if (code === 'stage_succeeded' && partial) this.event(job.id, 'provider_partial', stage.position);
           this.boundary(this.job(job.id)!);
         });
       }
@@ -157,6 +179,18 @@ export class DiscoveryJobs {
       this.setStage(id, stage.position, 'cancelled', 'stage_cancelled');
     }
     this.setJob(id, 'cancelled');
+  }
+
+  private insertJob(targetId: string, providers: readonly string[]): string {
+    const count = this.db.prepare("SELECT count(*) AS total FROM jobs WHERE state IN ('queued','running','paused')").get()?.total;
+    if (Number(count) >= MAX_ACTIVE) throw new DiscoveryQueueFull('Discovery queue is full');
+    const id = randomUUID();
+    const now = Date.now();
+    this.db.prepare("INSERT INTO jobs VALUES (?, ?, 'queued', NULL, ?, ?)").run(id, targetId, now, now);
+    const insert = this.db.prepare("INSERT INTO stages (job_id, position, provider_id, state) VALUES (?, ?, ?, 'pending')");
+    providers.forEach((provider, position) => insert.run(id, position, provider));
+    this.event(id, 'queued');
+    return id;
   }
 
   private job(id: string) {

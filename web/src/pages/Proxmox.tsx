@@ -42,6 +42,7 @@ export function ProxmoxPage() {
     <MessageStrip tone="information">Proxmox API tokens are stored locally by the control center and never returned to the browser. Use a least-privilege token. Existing SSH VM entries remain separate and continue to power service discovery and terminals.</MessageStrip>
     {connections.length === 0 ? <div className="section-gap"><Card title="No Proxmox connections"><p className="muted">Add a Proxmox VE API endpoint to inventory and control QEMU VMs and LXC containers.</p><Button onClick={() => setAdding(true)}>Add Proxmox</Button></Card></div> : <div className="cards section-gap">
       {connections.map((c) => <Card key={c.id} title={c.name} subtitle={<span className="mono">{c.url}</span>} headerActions={<span>{guests[c.id]?.length ?? '—'} guests</span>}>
+        <p className="muted">Connection ID for optional discovery: <code>{c.id}</code></p>
         <div className="row-actions">
           <Button variant="secondary" onClick={() => void test(c)} loading={busy === `test:${c.id}`}>Test & refresh</Button>
           <Button variant="secondary" onClick={() => void loadGuests(c.id)} loading={busy === `load:${c.id}`}>Refresh guests</Button>

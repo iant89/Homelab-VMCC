@@ -9,10 +9,11 @@ const maxEndpointSources = 50;
 export type ApprovedEndpoint = { url: string; resourceIds: number[] };
 export type ResourceRelationship = {
   relatedResourceId: number;
-  relationship: 'hosts';
+  relationship: 'hosts' | 'contains' | 'guest-ssh-target';
   direction: 'outgoing' | 'incoming';
-  evidence: 'same-registered-target';
+  evidence: 'same-registered-target' | 'proxmox-parent-key' | 'explicit-operator-target';
 };
+export type GuestDiscoveryJob = { jobId: string; targetId: string; state: string; createdAt: number };
 export const processName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.:@+\/-]{0,63}$/);
 const observation = z.discriminatedUnion('kind', [
   z.object({
@@ -36,6 +37,17 @@ const observation = z.discriminatedUnion('kind', [
     }).strict(),
   }).strict(),
   z.object({
+    kind: z.literal('podman-container'),
+    nativeKey: z.string().regex(/^[a-f0-9]{64}$/),
+    detected: z.object({
+      containerName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/),
+      image: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:@/\[\]-]{0,511}$/),
+      state: atom,
+      ports: z.string().max(4096).regex(/^[A-Za-z0-9 .,:/\[\]>-]*$/),
+      scope: z.enum(['rootless', 'rootful']),
+    }).strict(),
+  }).strict(),
+  z.object({
     kind: z.literal('network-interface'),
     nativeKey: z.string().regex(/^[A-Za-z0-9_.@:-]{1,64}$/),
     detected: z.object({ operState: atom, addresses: z.string().max(8192).regex(/^[0-9a-f.:/, ]*$/) }).strict(),
@@ -55,6 +67,30 @@ const observation = z.discriminatedUnion('kind', [
     detected: z.object({ taskName: processName, instances: z.string().regex(/^[1-9][0-9]{0,4}$/) }).strict(),
   }).strict(),
   z.object({
+    kind: z.literal('proxmox-cluster'),
+    nativeKey: z.literal('cluster'),
+    detected: z.object({ connectionName: z.string().trim().min(1).max(80) }).strict(),
+  }).strict(),
+  z.object({
+    kind: z.literal('proxmox-node'),
+    nativeKey: z.string().regex(/^node:[A-Za-z0-9_.-]{1,64}$/),
+    parentNativeKey: z.literal('cluster'),
+    detected: z.object({ nodeName: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), status: z.enum(['online', 'offline', 'unknown']) }).strict(),
+  }).strict(),
+  z.object({
+    kind: z.literal('proxmox-guest'),
+    nativeKey: z.string().regex(/^(qemu|lxc):[1-9][0-9]{0,9}$/),
+    parentNativeKey: z.string().regex(/^node:[A-Za-z0-9_.-]{1,64}$/),
+    detected: z.object({
+      guestType: z.enum(['qemu', 'lxc']), vmid: z.string().regex(/^[1-9][0-9]{0,9}$/),
+      nodeName: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), name: z.string().trim().min(1).max(128),
+      status: z.enum(['running', 'stopped', 'unknown']),
+      cpus: z.string().regex(/^[1-9][0-9]{0,2}$/).optional(),
+      maxMemoryBytes: z.string().regex(/^[1-9][0-9]{0,15}$/).optional(),
+      maxDiskBytes: z.string().regex(/^[1-9][0-9]{0,15}$/).optional(),
+    }).strict(),
+  }).strict(),
+  z.object({
     kind: z.literal('http-endpoint'),
     sourceResourceIds: z.array(z.number().int().safe().positive()).max(maxEndpointSources).optional(),
     nativeKey: z.string().max(2048).refine(value => discoveryBrowserUrl(value) === value),
@@ -72,6 +108,15 @@ export function validateObservations(input: unknown): Observation[] {
   const rows = z.array(observation).max(2000).parse(input);
   const keys = new Set(rows.map(row => JSON.stringify([row.kind, row.nativeKey])));
   if (keys.size !== rows.length) throw new Error('Duplicate resource identity in provider output');
+  const rowKeys = new Set(rows.map(row => `${row.kind}:${row.nativeKey}`));
+  for (const row of rows) {
+    if (row.kind === 'proxmox-node' && !rowKeys.has(`proxmox-cluster:${row.parentNativeKey}`)) {
+      throw new Error('Proxmox node has no cluster parent in provider output');
+    }
+    if (row.kind === 'proxmox-guest' && !rowKeys.has(`proxmox-node:${row.parentNativeKey}`)) {
+      throw new Error('Proxmox guest has no node parent in provider output');
+    }
+  }
   return rows;
 }
 
@@ -107,15 +152,41 @@ export class DiscoveryInventory {
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (resource_id, job_id, position) DO NOTHING`);
     const link = this.db.prepare(`INSERT INTO observation_endpoint_sources (resource_id, job_id, position, source_resource_id)
       SELECT ?, ?, ?, id FROM resources WHERE id = ? AND target_id = ? AND kind <> 'http-endpoint'`);
+    const resourceIds = new Map<string, number>();
     for (const row of rows) {
       const id = Number(resource.get(stage.targetId, stage.providerId, row.kind, row.nativeKey, now, now)?.id);
-      const saved = insert.run(id, stage.jobId, stage.position, row.kind === 'docker-container' ? row.detected.containerName : row.nativeKey, JSON.stringify(row.detected), now);
+      resourceIds.set(`${row.kind}:${row.nativeKey}`, id);
+      const name = row.kind === 'docker-container' || row.kind === 'podman-container' ? row.detected.containerName
+        : row.kind === 'proxmox-cluster' ? row.detected.connectionName
+          : row.kind === 'proxmox-node' ? row.detected.nodeName
+            : row.kind === 'proxmox-guest' ? row.detected.name : row.nativeKey;
+      const saved = insert.run(id, stage.jobId, stage.position, name, JSON.stringify(row.detected), now);
       if (saved.changes && row.kind === 'http-endpoint' && row.sourceResourceIds?.length) {
         if (stage.providerId !== 'http') throw new Error('Endpoint source links require HTTP provider provenance');
         for (const source of new Set(row.sourceResourceIds)) {
           if (!link.run(id, stage.jobId, stage.position, source, stage.targetId).changes) throw new Error('Invalid endpoint source resource');
         }
       }
+    }
+    const contains = this.db.prepare(`INSERT INTO resource_relationships
+      (job_id, source_resource_id, relationship, target_resource_id, evidence)
+      VALUES (?, ?, 'contains', ?, 'proxmox-parent-key') ON CONFLICT DO NOTHING`);
+    for (const row of rows) {
+      if (row.kind !== 'proxmox-node' && row.kind !== 'proxmox-guest') continue;
+      const parentKind = row.kind === 'proxmox-node' ? 'proxmox-cluster' : 'proxmox-node';
+      const parentId = resourceIds.get(`${parentKind}:${row.parentNativeKey}`);
+      const childId = resourceIds.get(`${row.kind}:${row.nativeKey}`);
+      if (!parentId || !childId) throw new Error('Invalid Proxmox resource relationship');
+      contains.run(stage.jobId, parentId, childId);
+    }
+    const guestPlatformId = stage.providerId === 'platform' ? resourceIds.get('platform:host') : undefined;
+    if (guestPlatformId) {
+      const mappings = this.db.prepare(`SELECT guest_resource_id FROM guest_target_mappings
+        WHERE child_job_id = ? AND ssh_target_id = ?`).all(stage.jobId, stage.targetId);
+      const guestLink = this.db.prepare(`INSERT INTO resource_relationships
+        (job_id, source_resource_id, relationship, target_resource_id, evidence)
+        VALUES (?, ?, 'guest-ssh-target', ?, 'explicit-operator-target') ON CONFLICT DO NOTHING`);
+      for (const mapping of mappings) guestLink.run(stage.jobId, Number(mapping.guest_resource_id), guestPlatformId);
     }
     this.reconcileHostRelationships(stage.jobId, stage.targetId);
   }
@@ -181,6 +252,15 @@ export class DiscoveryInventory {
       if (!items) { items = []; sources.set(key, items); }
       items.push({ resourceId: Number(row.id), kind: String(row.kind), nativeKey: String(row.native_key) });
     }
+    const guestDiscoveryJobs = new Map<number, GuestDiscoveryJob[]>();
+    const guestJobs = this.db.prepare(`SELECT m.guest_resource_id, m.ssh_target_id, m.child_job_id, j.state, j.created_at
+      FROM guest_target_mappings m JOIN jobs j ON j.id = m.child_job_id WHERE m.parent_job_id = ? ORDER BY m.created_at`).all(jobId);
+    for (const item of guestJobs) {
+      const resourceId = Number(item.guest_resource_id);
+      let items = guestDiscoveryJobs.get(resourceId);
+      if (!items) { items = []; guestDiscoveryJobs.set(resourceId, items); }
+      items.push({ jobId: String(item.child_job_id), targetId: String(item.ssh_target_id), state: String(item.state), createdAt: Number(item.created_at) });
+    }
     const relationships = new Map<number, ResourceRelationship[]>();
     const edges = this.db.prepare(`SELECT source_resource_id, target_resource_id, relationship, evidence
       FROM resource_relationships WHERE job_id = ? ORDER BY source_resource_id, target_resource_id`).all(jobId);
@@ -214,6 +294,7 @@ export class DiscoveryInventory {
         },
         endpointSources: sources.get(`${row.position}:${row.resource_id}`) ?? [],
         relationships: relationships.get(Number(row.resource_id)) ?? [],
+        guestDiscoveryJobs: guestDiscoveryJobs.get(Number(row.resource_id)) ?? [],
         detected: JSON.parse(String(row.detected_json)) as Observation['detected'],
       }));
   }

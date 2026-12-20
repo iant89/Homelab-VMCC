@@ -7,11 +7,13 @@ export function DiscoveryPage() {
   const [config, setConfig] = useState<Targets>();
   const [target, setTarget] = useState('');
   const [docker, setDocker] = useState(false);
+  const [podman, setPodman] = useState(false);
   const [network, setNetwork] = useState(false);
   const [processes, setProcesses] = useState(false);
   const [http, setHttp] = useState(false);
   const availableProviders = config?.targets.find(vm => vm.id === target)?.providers ?? [];
   const dockerAvailable = availableProviders.includes('docker');
+  const podmanAvailable = availableProviders.includes('podman');
   const networkAvailable = availableProviders.includes('network');
   const processesAvailable = availableProviders.includes('process');
   const httpAvailable = availableProviders.includes('http');
@@ -40,11 +42,13 @@ export function DiscoveryPage() {
     setBusy(true);
     setError('');
     try {
-      const providers = ['platform', 'systemd'];
-      if (docker && dockerAvailable) providers.push('docker');
-      if (network && networkAvailable) providers.push('network');
-      if (processes && processesAvailable) providers.push('process');
-      if (http && httpAvailable) providers.push('http');
+      const providers = availableProviders.filter(provider =>
+        provider === 'platform' || provider === 'systemd' || provider === 'proxmox' ||
+        (provider === 'docker' && docker && dockerAvailable) ||
+        (provider === 'podman' && podman && podmanAvailable) ||
+        (provider === 'network' && network && networkAvailable) ||
+        (provider === 'process' && processes && processesAvailable) ||
+        (provider === 'http' && http && httpAvailable));
       const { job } = await discoveryRequest<Detail>('/jobs', controller.signal, { targetId: target, providers });
       setJobId(job.id);
       setVersion(count => count + 1);
@@ -58,16 +62,18 @@ export function DiscoveryPage() {
 
   return <main className="ssh-validation">
     <h1>Discovery Center</h1>
-    <p>Discover the Linux platform and systemd services on an eligible target. Results are saved separately. Systemd services are added to the managed service catalog only after you confirm an import.</p>
+    <p>Discover an eligible SSH-managed Linux host or an explicitly authorized Proxmox connection. Results are saved separately; Proxmox discovery is read-only and does not access guest operating systems.</p>
     {config?.mode === 'demo' && <p role="status"><strong>Demo mode:</strong> Jobs use mock targets, not real SSH connections.</p>}
     {config && <form className="ssh-validation-controls" onSubmit={event => { event.preventDefault(); void start(); }}>
       <label htmlFor="discovery-target">Eligible target</label>
-      <select id="discovery-target" value={target} disabled={busy || !config.targets.length} onChange={event => { setTarget(event.target.value); setDocker(false); setNetwork(false); setProcesses(false); setHttp(false); }}>
+      <select id="discovery-target" value={target} disabled={busy || !config.targets.length} onChange={event => { setTarget(event.target.value); setDocker(false); setPodman(false); setNetwork(false); setProcesses(false); setHttp(false); }}>
         {!config.targets.length && <option value="">No eligible targets</option>}
         {config.targets.map(vm => <option key={vm.id} value={vm.id}>{vm.name} ({vm.id})</option>)}
       </select>
       {dockerAvailable && <label><input type="checkbox" checked={docker} disabled={busy}
         onChange={event => setDocker(event.target.checked)} /> Include Docker containers</label>}
+      {podmanAvailable && <label><input type="checkbox" checked={podman} disabled={busy}
+        onChange={event => setPodman(event.target.checked)} /> Include Podman containers</label>}
       {networkAvailable && <label><input type="checkbox" checked={network} disabled={busy}
         onChange={event => setNetwork(event.target.checked)} /> Include local interfaces and listeners</label>}
       {processesAvailable && <label><input type="checkbox" checked={processes} disabled={busy}

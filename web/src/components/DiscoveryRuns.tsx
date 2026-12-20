@@ -10,12 +10,13 @@ const warningCodes: Record<string, string> = {
   stage_interrupted: 'A stage was interrupted and could not be retried.',
   stage_requeued: 'An interrupted stage was queued for retry.',
   provider_unavailable: 'A requested provider is no longer available.',
+  provider_partial: 'A provider returned partial inventory; some resources were unavailable.'
 };
 
 type ImportHandler = (rows: ImportResult[]) => void;
 type EditHandler = (resourceId: number, overrides: ResourceOverrides) => void;
 
-export function RunResult({ run: { detail, rows }, title, onEdit, onImport, endpointTests }: { run: Run; title: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean }) {
+export function RunResult({ run: { detail, rows }, title, onEdit, onImport, endpointTests, onGuestDiscovery }: { run: Run; title: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
   const warnings = (detail.events ?? []).filter(event => warningCodes[event.code]);
   const completed = detail.stages.filter(stage => ['succeeded', 'failed', 'skipped', 'cancelled'].includes(stage.state)).length;
   return <section>
@@ -25,11 +26,11 @@ export function RunResult({ run: { detail, rows }, title, onEdit, onImport, endp
     <p>{completed} of {detail.stages.length} stages finished</p>
     <ul>{detail.stages.map(stage => <li key={stage.provider_id}>{stage.provider_id}: {stage.state} ({stage.attempts} attempts)</li>)}</ul>
     {warnings.length > 0 && <ul aria-label="Job warnings">{warnings.map(event => <li key={event.id}>{warningCodes[event.code]}</li>)}</ul>}
-    {rows && <InventoryTree rows={rows} target={detail.job.target_id} jobId={detail.job.id} onEdit={onEdit} onImport={onImport} endpointTests={endpointTests} />}
+    {rows && <InventoryTree rows={rows} target={detail.job.target_id} jobId={detail.job.id} onEdit={onEdit} onImport={onImport} endpointTests={endpointTests} onGuestDiscovery={onGuestDiscovery} />}
   </section>;
 }
 
-function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests }: { rows: Row[]; target: string; jobId: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean }) {
+function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests, onGuestDiscovery }: { rows: Row[]; target: string; jobId: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('');
   const [selected, setSelected] = useState<number>();
@@ -44,8 +45,9 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests }:
     `${row.native_key} ${row.overrides?.displayName ?? ''} ${row.kind} ${row.provider_id} ${Object.values(row.detected).join(' ')}`.toLowerCase().includes(needle));
   const current = rows.find(row => row.resource_id === selected);
   const endpoint = discoveryBrowserUrl(current?.overrides?.endpointUrl ?? '');
-  const labels: Record<string, string> = { platform: 'Platform', 'systemd-service': 'Systemd services', 'docker-container': 'Docker containers',
-    'network-interface': 'Network interfaces', 'network-listener': 'Local listeners', 'process-group': 'Process groups', 'http-endpoint': 'HTTP endpoint observations' };
+  const labels: Record<string, string> = { platform: 'Platform', 'systemd-service': 'Systemd services', 'docker-container': 'Docker containers', 'podman-container': 'Podman containers',
+    'network-interface': 'Network interfaces', 'network-listener': 'Local listeners', 'process-group': 'Process groups', 'http-endpoint': 'HTTP endpoint observations',
+    'proxmox-cluster': 'Proxmox connections', 'proxmox-node': 'Proxmox nodes', 'proxmox-guest': 'Proxmox guests' };
   return <details><summary>{rows.length} inventory observations</summary>
     <div className="ssh-validation-controls">
       <label>Search inventory <input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
@@ -86,16 +88,21 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests }:
       <dl>{Object.entries(current.detected).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>
       {current.relationships && current.relationships.length > 0 && <>
         <h5>Infrastructure relationships</h5>
-        <p>These links reflect observations from the same registered target. They do not imply application, process, or listener ownership.</p>
+        <p>Target links reflect registered-target scope; Proxmox containment comes from node and guest metadata; SSH guest links require an explicit operator mapping.</p>
         <ul>{current.relationships.map(link => {
           const related = rows.find(row => row.resource_id === link.relatedResourceId);
-          const verb = link.direction === 'outgoing' ? 'hosts' : 'hosted on';
+          const verb = link.relationship === 'hosts'
+            ? link.direction === 'outgoing' ? 'hosts' : 'hosted on'
+            : link.relationship === 'contains'
+              ? link.direction === 'outgoing' ? 'contains' : 'contained by'
+              : link.direction === 'outgoing' ? 'has OS discovery on' : 'guest identity for';
           return <li key={`${link.relationship}:${link.relatedResourceId}`}>
             {related ? <button type="button" onClick={() => setSelected(related.resource_id)}>{verb}: {related.overrides?.displayName ?? related.name} (#{related.resource_id})</button>
               : <span>{verb}: resource #{link.relatedResourceId}</span>}
           </li>;
         })}</ul>
       </>}
+      {current.kind === 'proxmox-guest' && <GuestOsDiscovery row={current} parentJobId={jobId} onOpenJob={onGuestDiscovery} />}
       {current.overrides?.notes && <p className="discovery-review-notes"><strong>Review notes:</strong> {current.overrides.notes}</p>}
       {endpoint && <p><a href={endpoint} target="_blank" rel="noopener noreferrer">Open configured URL (new tab)</a></p>}
       {endpoint && endpointTests && <EndpointTest key={`${current.resource_id}:${endpoint}`} jobId={jobId} resourceId={current.resource_id} />}
@@ -117,6 +124,44 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests }:
       {onEdit && <OverrideEditor key={current.resource_id} row={current} jobId={jobId} onEdit={onEdit} />}
     </section>}
   </details>;
+}
+
+function GuestOsDiscovery({ row, parentJobId, onOpenJob }: { row: Row; parentJobId: string; onOpenJob?: (jobId: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [startedJob, setStartedJob] = useState('');
+  async function start() {
+    if (busy || !row.guestSshTarget) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await discoveryRequest<{ job: Detail }>(
+        `/jobs/${encodeURIComponent(parentJobId)}/inventory/${row.resource_id}/guest-discovery`,
+        AbortSignal.timeout(10_000), {},
+      );
+      const childJobId = result.job.job.id;
+      setStartedJob(childJobId);
+      onOpenJob?.(childJobId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start guest OS discovery.');
+    } finally { setBusy(false); }
+  }
+  return <section aria-label="Guest operating system discovery">
+    <h5>Guest OS discovery over SSH</h5>
+    {row.guestSshTarget ? <>
+      <p>Explicit mapping: {row.guestSshTarget.targetName} ({row.guestSshTarget.targetId}). Uses that registered VM's SSH settings; no credentials or address are inferred from Proxmox.</p>
+      <button type="button" disabled={busy} onClick={() => void start()}>{busy ? 'Submitting…' : 'Start guest OS discovery'}</button>
+    </> : <p>No explicit, allowlisted SSH target is mapped to this Proxmox guest.</p>}
+    {startedJob && <p role="status">Started discovery job {startedJob}.</p>}
+    {(row.guestDiscoveryJobs ?? []).length > 0 && <>
+      <h6>Guest discovery jobs</h6>
+      <ul>{row.guestDiscoveryJobs!.map(child => <li key={child.jobId}>
+        {onOpenJob ? <button type="button" onClick={() => onOpenJob(child.jobId)}>Open {child.state} job on {child.targetId} ({child.jobId.slice(0, 8)})</button>
+          : <span>{child.state} job on {child.targetId} ({child.jobId.slice(0, 8)})</span>}
+      </li>)}</ul>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </section>;
 }
 
 function ImportResource({ jobId, row, onImported }: { jobId: string; row: Row; onImported?: ImportHandler }) {
@@ -332,6 +377,7 @@ export function SavedRuns({ version, initialJob = '', heading = 'Saved discovery
     {run?.detail.job.id === selected && <div key={selected}>
       {controls && <JobControls job={run.detail.job} onUpdate={() => setMutation(count => count + 1)} />}
       <RunResult run={run} title={`Job for ${run.detail.job.target_id}`} endpointTests={endpointTests}
+        onGuestDiscovery={childJobId => { setOffset(0); setMutation(count => count + 1); setSelected(childJobId); }}
         onImport={onImport} onEdit={editable ? (id, overrides) => {
           setRun(previous => previous?.detail.job.id === selected ? {
             ...previous, rows: previous.rows?.map(row => row.resource_id === id ? { ...row, overrides } : row),

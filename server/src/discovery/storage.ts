@@ -83,6 +83,27 @@ const migrations = [
     PRIMARY KEY (job_id, source_resource_id, relationship, target_resource_id)
   ) STRICT;
   CREATE INDEX relationships_by_job ON resource_relationships(job_id, source_resource_id, relationship);`,
+  `ALTER TABLE resource_relationships RENAME TO resource_relationships_v6;
+  CREATE TABLE resource_relationships (
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    source_resource_id INTEGER NOT NULL REFERENCES resources(id),
+    relationship TEXT NOT NULL CHECK (relationship IN ('hosts','contains','guest-ssh-target')),
+    target_resource_id INTEGER NOT NULL REFERENCES resources(id),
+    evidence TEXT NOT NULL CHECK (evidence IN ('same-registered-target','proxmox-parent-key','explicit-operator-target')),
+    CHECK (source_resource_id <> target_resource_id),
+    PRIMARY KEY (job_id, source_resource_id, relationship, target_resource_id)
+  ) STRICT;
+  INSERT INTO resource_relationships SELECT * FROM resource_relationships_v6;
+  DROP TABLE resource_relationships_v6;
+  CREATE INDEX relationships_by_job ON resource_relationships(job_id, source_resource_id, relationship);
+  CREATE TABLE guest_target_mappings (
+    child_job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    parent_job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    guest_resource_id INTEGER NOT NULL REFERENCES resources(id),
+    ssh_target_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX guest_target_mappings_by_parent ON guest_target_mappings(parent_job_id, guest_resource_id);`,
 ];
 
 function pragma(db: DatabaseSync, name: 'application_id' | 'user_version'): number {
