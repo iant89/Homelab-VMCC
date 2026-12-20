@@ -173,6 +173,16 @@ Do not block Gate A on Proxmox, Docker, Kubernetes, bulk import, or tree virtual
 
 Start with Phase 0 decisions and then implement Phases 1–3 as the first coherent milestone. That produces the smallest useful product: a durable job runner, a separate inventory, platform/systemd discovery, and a Discovery Center that can be revisited. Only after that flow is stable should implementation move to review/import and additional providers.
 
-Phase 1 progress: [storage, internal runner, and opt-in synthetic REST API](./discovery-foundation.md). Real inventory providers and the Discovery Center are not implemented yet.
+Phase 1 progress: [storage, internal runner, and opt-in synthetic REST API](./discovery-foundation.md). Jobs and their progress persist independently of the browser.
 
-Phase 2 started: schema v2 and the validated observation contract are in place. Platform and systemd collection and per-job inventory reads are now available in opt-in demo mode. An operator allowlist now enables opt-in SSH discovery. Loopback SSH is tested; standalone-host validation remains pending.
+Phase 2 started: schema v2 and the validated observation contract are in place. Platform and systemd collection and per-job inventory reads are now available in opt-in demo mode. An operator allowlist now enables opt-in SSH discovery. Standalone Linux SSH validation passed: two runs returned 145 stable resource IDs, and inventory survived a VMCC restart.
+
+Phase 3 progress: the permanent Discovery Center can submit a single discovery job, browse saved jobs, poll a selected active job, and pause, resume, or cancel eligible jobs. Inventory is grouped by target and resource type, with search, selection, and read-only observation details. Browser accessibility and mobile acceptance testing, and richer progress and import indicators, remain pending.
+
+Phase 4 started: completed discovery jobs expose editable resource display names and review notes, stored separately from detected observations. Endpoint settings and authorization for endpoint tests remain pending.
+
+Phase 4 progress: resources support explicit HTTP(S) URL overrides and a browser-only Open URL action. Backend reachability tests are opt-in and use exact operator-approved private IPv4 URLs, strict TLS, and no redirects.
+
+Phase 5 started: confirmed single-service import uses the existing catalog identity and persists new-entry provenance. Bulk selection now supports bounded, per-job batches with read-only preflight, explicit confirmation, per-item outcomes, and preflight before retrying failed entries.
+
+Phase 6 started: optional Docker listing captures bounded container identity, image, state, and port metadata from operator-approved SSH targets. Richer Docker metadata and the network/process/HTTP providers remain pending.

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type {
   DiscoveredServiceRecord, LifecycleOp, LifecycleResult, ManagedService, ServiceConfigUpdate,
-  ServiceDependencies, ServiceMetrics, ServiceSummary, ServiceUserMeta, VmConfig, VmSummary,
+  ServiceDependencies, ServiceDiscoveryOrigin, ServiceMetrics, ServiceSummary, ServiceUserMeta, VmConfig, VmSummary,
 } from '../../shared/types.js';
 import { settingsStore } from './settings.js';
 import { JsonStore } from './store.js';
@@ -57,13 +57,13 @@ export class ServiceRegistry extends EventEmitter {
 
   private view(rec: DiscoveredServiceRecord): ManagedService {
     const vm = this.vms.get(rec.vmId);
-    const m = this.meta.data.meta[rec.id] ?? defaultMeta();
+    const m = this.meta.data.meta[rec.id] ?? { ...defaultMeta(), ...rec.importDefaults };
     const key = rec.unitName.replace(/\.service$/, '');
     const resolved = vm
       ? resolveServiceUrl({ vm, serviceKey: key, serviceUrl: m.url, templates: settingsStore.data.urlTemplates })
       : { source: 'none' as const };
     return {
-      id: rec.id, vmId: rec.vmId, unitName: rec.unitName,
+      id: rec.id, vmId: rec.vmId, unitName: rec.unitName, discoveryOrigin: rec.discoveryOrigin,
       displayName: m.displayName || prettify(key),
       description: m.description || rec.description,
       activeState: rec.activeState, subState: rec.subState, enabledState: rec.enabledState,
@@ -159,6 +159,7 @@ export class ServiceRegistry extends EventEmitter {
       const prev = recs[id];
       const changed = !prev || prev.activeState !== u.activeState || prev.subState !== u.subState || prev.enabledState !== u.enabledState || !prev.available;
       recs[id] = {
+        ...prev,
         id, vmId, unitName: u.unitName, description: u.description, loadState: u.loadState,
         activeState: u.activeState, subState: u.subState, enabledState: u.enabledState,
         available: true, discoveredAt: prev?.discoveredAt ?? now, lastSeenAt: now,
@@ -256,11 +257,35 @@ export class ServiceRegistry extends EventEmitter {
     return sd.fetchLogs(this.vms.transport(vm), rec.unitName, lines);
   }
 
+  /** Commit the imported record, provenance and defaults together in the registry file. */
+  importSystemdService(vmId: string, unit: sd.DiscoveredUnit,
+    origin: Omit<ServiceDiscoveryOrigin, 'importedAt'>, defaults: Pick<ServiceUserMeta, 'displayName' | 'notes'>,
+    observedAt: number): { outcome: 'imported' | 'already_managed'; serviceId: string } {
+    if (!this.vms.get(vmId)) throw new HttpError(404, 'VM not found');
+    sd.assertUnit(unit.unitName);
+    const serviceId = ServiceRegistry.idOf(vmId, unit.unitName);
+    const records = this.discovered.data.services;
+    if (records[serviceId]) return { outcome: 'already_managed', serviceId };
+    const now = new Date().toISOString();
+    records[serviceId] = {
+      id: serviceId, vmId, ...unit, available: true,
+      discoveredAt: now, lastSeenAt: new Date(observedAt).toISOString(), lastUpdatedAt: now,
+      discoveryOrigin: { ...origin, importedAt: now }, importDefaults: defaults,
+    };
+    try { this.discovered.flush(); }
+    catch (error) {
+      delete records[serviceId];
+      throw error;
+    }
+    this.emit('change');
+    return { outcome: 'imported', serviceId };
+  }
+
   // ───────────── user metadata ─────────────
 
   updateConfig(id: string, upd: ServiceConfigUpdate): ManagedService {
     const { rec, vm } = this.require(id);
-    const m = { ...defaultMeta(), ...this.meta.data.meta[id] };
+    const m = { ...defaultMeta(), ...(this.meta.data.meta[id] ?? rec.importDefaults) };
     const text = (v: string | null | undefined, max: number) => (v === undefined ? undefined : v === null || !v.trim() ? null : v.trim().slice(0, max));
     const dn = text(upd.displayName, 100);
     if (dn !== undefined) m.displayName = dn ?? undefined;

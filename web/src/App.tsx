@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AppShell, ApplicationHeader, Icon, NavigationItem, SideNavigation, StatusIndicator } from '@enterprise-ui/react';
 import { ServiceActionsProvider } from './actions';
+import { DiscoveryPage } from './pages/Discovery';
 import { DashboardPage } from './pages/Dashboard';
 import { ServiceDetailPage } from './pages/ServiceDetail';
 import { ServicesPage } from './pages/Services';
@@ -15,6 +16,7 @@ const NAV = [
   { id: 'dashboard', to: '/', label: 'Dashboard', icon: 'home' },
   { id: 'vms', to: '/vms', label: 'Virtual Machines', icon: 'it-host' },
   { id: 'proxmox', to: '/proxmox', label: 'Proxmox', icon: 'it-host' },
+  { id: 'discovery', to: '/discovery', label: 'Discovery Center', icon: 'search' },
   { id: 'services', to: '/services', label: 'Services', icon: 'action-settings' },
   { id: 'terminals', to: '/terminals', label: 'Terminals', icon: 'command-line-interfaces' },
   { id: 'settings', to: '/settings', label: 'Settings', icon: 'settings' },
@@ -62,6 +64,7 @@ function Shell() {
         <Route path="/vms" element={<VmsPage />} />
         <Route path="/vms/:id" element={<VmDetailPage />} />
         <Route path="/proxmox" element={<ProxmoxPage />} />
+        <Route path="/discovery" element={<DiscoveryPage />} />
         <Route path="/services" element={<ServicesPage />} />
         <Route path="/services/:id" element={<ServiceDetailPage />} />
         <Route path="/terminals" element={null} />

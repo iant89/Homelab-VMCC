@@ -46,3 +46,28 @@ test('registry: identity, metadata survival, disappearance, unreachable VMs', as
   assert.equal(reg.summary().vmsUnreachable, 1);
   await assert.rejects(reg.operate('b:nginx.service', 'start').then(() => reg.operate('c:nginx.service', 'stop')), /unreachable|not found/i);
 });
+
+test('individual import is durable, repeat-safe, and preserves metadata across legacy refresh', async () => {
+  const { VmManager } = await import('./vms.js');
+  const { ServiceRegistry } = await import('./registry.js');
+  const vms = new VmManager();
+  vms.create({ id: 'import-fixture', name: 'Import fixture', host: 'fixture.lab', username: 'u', authMethod: 'agent', mock: { profile: 'web' } });
+  const registry = new ServiceRegistry(vms);
+  const unit = { unitName: 'nginx.service', description: 'nginx', loadState: 'loaded', activeState: 'active', subState: 'running', enabledState: 'enabled' };
+  const origin = { jobId: 'first', resourceId: 1 };
+  const id = 'import-fixture:nginx.service';
+  const importUnit = (reg: typeof registry, displayName: string) => reg.importSystemdService('import-fixture', unit, origin, { displayName }, Date.now());
+  assert.deepEqual(importUnit(registry, 'Imported nginx'), { outcome: 'imported', serviceId: id });
+  const reopened = new ServiceRegistry(vms);
+  assert.equal(reopened.get(id)?.displayName, 'Imported nginx');
+  assert.deepEqual(importUnit(reopened, 'Do not overwrite'), { outcome: 'already_managed', serviceId: id });
+  assert.equal(reopened.get(id)?.displayName, 'Imported nginx');
+  reopened.updateConfig(id, { displayName: null, notes: 'Managed review' });
+  await reopened.discoverVm('import-fixture');
+  assert.equal(reopened.get(id)?.notes, 'Managed review');
+  assert.equal(reopened.get(id)?.hasCustomDisplayName, false);
+  assert.equal(reopened.get(id)?.discoveryOrigin?.jobId, 'first');
+  assert.equal(reopened.list().filter(service => service.id === id).length, 1);
+  assert.equal(reopened.get(id)?.serviceUrl, undefined);
+  reopened.flush();
+});

@@ -58,11 +58,18 @@ if (discoveryDemo || (!process.env.VMCC_DEMO && discoverySshIds.size)) {
   const db = openDiscoveryDatabase(discoveryDemo ? path.join(DATA_DIR, 'demo') : DATA_DIR);
   const targetExists = (id: string) => discoveryTargetAllowed(id, vms.get(id), discoveryDemo, discoverySshIds);
   const { linuxProviders } = await import('./discovery/linux.js');
-  const providers = linuxProviders(id => {
+  const transportFor = (id: string) => {
     const vm = vms.get(id);
     if (!vm || !discoveryTargetAllowed(id, vm, discoveryDemo, discoverySshIds)) throw new Error('Discovery target unavailable');
     return vms.transport(vm);
-  });
+  };
+  const providers = linuxProviders(transportFor);
+  const dockerIds = discoveryAllowlist(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_DOCKER_TARGETS,
+    () => console.warn('[discovery] Docker discovery disabled: VMCC_DISCOVERY_DOCKER_TARGETS must contain registered VM IDs separated by commas.'));
+  if (dockerIds.size) {
+    const { dockerProvider } = await import('./discovery/docker.js');
+    providers.set('docker', dockerProvider(transportFor, id => dockerIds.has(id) && targetExists(id)));
+  }
   if (discoveryDemo) providers.set('fixture', {
     retryInterrupted: true,
     run: async (id: string) => {
@@ -70,11 +77,16 @@ if (discoveryDemo || (!process.env.VMCC_DEMO && discoverySshIds.size)) {
     },
   });
   const jobs = new DiscoveryJobs(db, providers);
+  const { approvedProbeUrls, createEndpointProbe } = await import('./discovery/endpoint-probe.js');
+  const probeUrls = approvedProbeUrls(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_TEST_URLS);
+  const probe = probeUrls.size ? createEndpointProbe(probeUrls) : undefined;
   wakeDiscovery = () => { void jobs.drain().catch(() => console.error('[discovery] worker failed')); };
   app.use('/api/discovery', discoveryRouter(jobs, targetExists, wakeDiscovery, () => ({
     mode: discoveryDemo ? 'demo' : 'ssh',
-    targets: vms.list().filter(vm => targetExists(vm.id)).map(({ id, name }) => ({ id, name })),
-  })));
+    targets: vms.list().filter(vm => targetExists(vm.id)).map(({ id, name }) => ({
+      id, name, providers: ['platform', 'systemd', 'docker'].filter(provider => jobs.providerApplies(provider, id)),
+    })),
+  }), probe, registry));
 }
 
 

@@ -54,3 +54,29 @@ For each SSH exec, the timeout now includes connection setup and channel queuein
 Open `/?test=sshvalidation` in VMCC to run the same check from the browser. This page is not linked from navigation and does not run anything on page load. Select an eligible target and choose **Run validation**. It runs platform and systemd discovery, shows each stage and its observations, and repeats a successful run to compare IDs for resources visible in both runs. A failed or partial first run stops the comparison. If you leave the page or the browser stops waiting, submitted jobs can still finish on the server.
 
 The query parameter is not an access-control mechanism. The server still requires the existing demo flags or an SSH target allowlist, and the API should remain on a trusted deployment. Demo results do not validate a real SSH connection.
+
+Use **Saved discovery runs** on the validation page to browse persisted jobs after refreshing or restarting VMCC. Open a run to see its stage statuses and observations without contacting the SSH host. The repeat-run comparison still applies to the two runs started together on the current page.
+
+Standalone validation on December 19, 2026 confirmed two successful runs on one Linux x86_64 systemd host: 145 shared resource IDs were stable, with no additions or removals. The saved inventory was readable after both a browser refresh and a VMCC restart.
+
+### Discovery Center
+
+Open **Discovery Center** to start a single run on an eligible host or review previous jobs. The selected active job is polled for stage progress. Pause and cancel are applied at stage boundaries, so the current stage may still finish. Expand inventory by target and resource type, filter observations, and select a resource to inspect its detected fields and provider. The groups are for display; they do not imply dependency relationships. Select a resource in a finished job to edit its display name or review notes. These overrides are saved once per resource and appear alongside every historical observation of that resource; they never change the detected snapshot. A blank field clears that override. Imports are not available here yet.
+
+A resource can also have an explicitly configured **Service URL**. Discovery accepts absolute HTTP(S) URLs without embedded credentials, never guesses a URL, and only shows **Open configured URL** when it has a valid saved value. Opening it is a browser action; saving or reviewing a resource does not send a server-side request. This URL validator is not an SSRF authorization policy.
+
+### Optional backend endpoint tests
+
+Set `VMCC_DISCOVERY_TEST_URLS` in the backend environment to one exact approved URL or a comma-separated list, then restart VMCC. For example, `VMCC_DISCOVERY_TEST_URLS=http://192.168.1.50:8080/status`. Real SSH discovery must also be enabled, and the resource must belong to a currently eligible target. Demo mode never runs backend endpoint tests. Configure the exact same URL on the resource, then click **Test configured URL**.
+
+Tests accept only explicitly allowlisted HTTP(S) URLs on private IPv4 literals (RFC 1918), with no query string, fragment, or credentials. An invalid allowlist disables tests without blocking startup. Each test sends one HEAD request, does not resolve DNS or follow redirects, checks TLS certificates, and has a four-second deadline. A response (including 4xx/5xx) reports the HTTP status; it is not a health guarantee. Only approve endpoints where HEAD is non-destructive. The allowlist is a destination restriction, not user authentication.
+
+### Individual import
+
+From a finished job in **Discovery Center**, select a systemd service and choose **Import service**, then **Confirm import**. VMCC uses the same VM ID and unit name identity as the existing catalog. Existing records are linked, not overwritten. A new entry takes its observed state and copies the inventory display name and notes, but not the URL override. It does not run commands on the target. Provenance is stored with the new registry entry and survives legacy systemd refreshes. Inventory import status is resolved against the catalog by identity, rather than writing a second link that could become inconsistent across the SQLite and JSON stores. For bulk import, select up to 50 systemd observations from one finished job and choose **Review selected services**. The read-only preview reports new, already managed, and ineligible entries. After confirmation, each service is processed independently and the result shows which entries succeeded, were skipped, or need another attempt. **Review failed services for retry** runs a fresh preflight for only the failed IDs.
+
+### Optional Docker inventory
+
+To expose **Include Docker containers** in Discovery Center for an SSH host, set `VMCC_DISCOVERY_DOCKER_TARGETS` to its registered VM ID (or comma-separated IDs) and restart VMCC. The host must also be in `VMCC_DISCOVERY_SSH_TARGETS`. Docker collection is opt-in per run, does not use sudo, and uses only the target's standard local Unix socket. Do not grant Docker socket access just to enable discovery; socket access is privileged. A missing binary, permission error, or timeout fails only the Docker stage.
+
+This initial slice records container ID, name, image, state, and Docker's port summary. A rename keeps the same resource identity. The provider does not collect commands, environment variables, mount contents, or arbitrary labels; it performs no network scan. Rootless/custom Docker sockets, richer Docker metadata, and other providers are not implemented. Docker observations are review-only and cannot be imported as systemd services.
