@@ -12,6 +12,22 @@ npm run build && npm start   # production: API + built UI on http://0.0.0.0:4000
 npm run typecheck && npm test -w server
 ```
 
+## Container deployment with persistent data
+
+A production Dockerfile and Compose service are included. Compose bind-mounts a host data directory at `/data` and sets `VMCC_DATA_DIR=/data`, so `proxmox.json`, `vms.json`, service settings, known hosts, and discovery SQLite remain on the host when the application image/container is replaced.
+
+```bash
+cp .env.example .env
+# Edit .env: set VMCC_HOST_DATA_DIR to a stable host path and VMCC_UID/VMCC_GID to its owner.
+mkdir -p "$(grep '^VMCC_HOST_DATA_DIR=' .env | cut -d= -f2-)"
+docker compose up -d --build
+docker compose logs vmcc | grep '\[storage\]'
+```
+
+Use a stable absolute `VMCC_HOST_DATA_DIR` (for example `/srv/vmcc-data`) if the repository directory itself may move or be recreated. The default HTTP bind is localhost-only because VMCC has no built-in login; expose it elsewhere only behind an authenticating reverse proxy/firewall. Repeat `docker compose up -d --build` for updates and keep the host data directory. For SSH key authentication, mount the control-center key directory read-only into `/home/node/.ssh` (or configure each VM with a mounted key path); never bake private keys into the image.
+
+To migrate from an existing container, first stop it and read the `[storage] Persistent application data directory` path from its logs. Before removing that container, copy the **contents** of that whole directory (including `proxmox.json`, `vms.json`, and `discovery/`) into `VMCC_HOST_DATA_DIR`, then make the directory writable by the configured UID/GID. If the old container was already removed without a mounted volume or backup, the container's writable-layer data may no longer be recoverable.
+
 ## UI library
 
 The frontend is built on **[@enterprise-ui/react](https://github.com/iant89/ENTERPRISE-UI)** (AppShell, Table, DropdownMenu, Dialog, Tabs, Toast, LogViewer, …). The package isn't on npm yet, so a packed tarball is vendored in `vendor/` and referenced from `web/package.json`. To refresh it from a local checkout of the library:
@@ -24,7 +40,7 @@ The script first runs a read-only freshness check: if `vendor/` already holds a 
 
 The vendored build includes two additions that live on the library's `m3/log-viewer` branch (not yet merged): the `LogViewer` component and `DropdownMenu`'s `presentation="auto"` bottom-sheet mode. Only xterm.js sessions (a real PTY) remain app-specific; the library's `Terminal` is a command console.
 
-Most app config/state lives in `data/` as JSON (`vms.json`, `registry.json`, `service-meta.json`, `settings.json`, `known-hosts.json`). Discovery jobs and inventory use a separate SQLite database under `data/discovery/`.
+Most app config/state lives in `data/` as JSON (`vms.json`, `proxmox.json`, `registry.json`, `service-meta.json`, `settings.json`, `known-hosts.json`). Discovery jobs and inventory use a separate SQLite database under `data/discovery/`. Set `VMCC_DATA_DIR` to a writable **persistent** directory when deploying; if VMCC runs in an ephemeral container, mount that directory as a volume or saved Proxmox connections and SSH VMs will disappear when the container is recreated. The resolved directory is printed in the server startup log.
 Env: `PORT` (4000), `HOST` (0.0.0.0), `VMCC_DATA_DIR`, `VMCC_DEMO=1`, `VMCC_ALLOWED_ORIGINS`.
 
 > The API has no login of its own. It listens on all network interfaces by default so container platforms and external health checks can reach it. Restrict access with a firewall or an authenticating reverse proxy before exposing it publicly. Mutating requests and terminal WebSockets are same-origin checked.

@@ -1,0 +1,20 @@
+services:
+  vmcc:
+    image: vmcc:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "${VMCC_UID:-1000}:${VMCC_GID:-1000}"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4000
+      VMCC_DATA_DIR: /data
+    ports:
+      - "${VMCC_BIND_ADDRESS:-127.0.0.1}:${VMCC_PORT:-4000}:4000"
+    volumes:
+      - type: bind
+        source: ${VMCC_HOST_DATA_DIR:-./data}
+        target: /data
+        bind:
+          create_host_path: false
