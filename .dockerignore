@@ -1,0 +1,14 @@
+.git
+node_modules
+**/node_modules
+**/dist
+coverage
+.vite
+.cache
+.DS_Store
+*.log
+.env
+.env.*
+!*.env.example
+data
+**/data

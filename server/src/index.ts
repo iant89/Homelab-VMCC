@@ -205,6 +205,7 @@ attachTerminals(server, vms);
 const port = Number(process.env.PORT ?? 4000);
 const host = process.env.HOST ?? '0.0.0.0';
 server.listen(port, host, () => {
+  console.log(`[storage] Persistent application data directory: ${DATA_DIR}`);
   console.log(`VM Control Center API listening on http://${host}:${port}${process.env.VMCC_DEMO ? ' (demo mode)' : ''}`);
   registry.start();
   wakeDiscovery?.();

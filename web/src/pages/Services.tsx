@@ -11,9 +11,10 @@ import { statusOf } from '../util';
 
 type GroupBy = 'none' | 'vm' | 'tag' | 'status' | 'type';
 
-export function filterServices(services: ManagedService[], p: { q: string; vm: string; status: string; enabled: string; type: string }) {
+export function filterServices(services: ManagedService[], p: { q: string; vm: string; status: string; enabled: string; type: string; showSystem?: boolean }) {
   const q = p.q.trim().toLowerCase();
   return services.filter((s) => {
+    if (p.showSystem === false && s.category === 'system') return false;
     if (p.vm !== 'all' && s.vmId !== p.vm) return false;
     if (p.type !== 'all' && s.category !== p.type) return false;
     if (p.status !== 'all') {
@@ -55,7 +56,7 @@ export function ServicesPage() {
   const get = (k: string, d: string) => sp.get(k) ?? d;
   const set = (k: string, v: string, def: string) => setSp((prev) => { const n = new URLSearchParams(prev); v === def ? n.delete(k) : n.set(k, v); return n; }, { replace: true });
 
-  const f = { q: get('q', ''), vm: get('vm', 'all'), status: get('status', 'all'), enabled: get('enabled', 'all'), type: get('type', 'all') };
+  const f = { q: get('q', ''), vm: get('vm', 'all'), status: get('status', 'all'), enabled: get('enabled', 'all'), type: get('type', 'all'), showSystem: get('scope', 'hosting') !== 'hosting' };
   const groupBy = get('group', 'none') as GroupBy;
   const compact = get('density', 'comfortable') === 'compact';
   const sort: SortState = { columnId: get('sort', 'name'), direction: get('dir', 'ascending') as SortState['direction'] };
@@ -66,10 +67,10 @@ export function ServicesPage() {
   }, { replace: true });
 
   const types = useMemo(() => [...new Set(services.map((s) => s.category))].sort(), [services]);
-  const groups: Group[] = useMemo(() => groupServices(filterServices(services, f), groupBy), [services, f.q, f.vm, f.status, f.enabled, f.type, groupBy]); // eslint-disable-line react-hooks/exhaustive-deps
+  const groups: Group[] = useMemo(() => groupServices(filterServices(services, f), groupBy), [services, f.q, f.vm, f.status, f.enabled, f.type, f.showSystem, groupBy]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = groups.reduce((n, g) => n + g.services.length, 0);
   const offline = vms.filter((v) => v.status.state === 'offline');
-  const hasFilter = f.q || f.vm !== 'all' || f.status !== 'all' || f.enabled !== 'all' || f.type !== 'all';
+  const hasFilter = f.q || f.vm !== 'all' || f.status !== 'all' || f.enabled !== 'all' || f.type !== 'all' || f.showSystem;
 
   const refreshAll = async () => {
     setRefreshing(true);
@@ -108,6 +109,7 @@ export function ServicesPage() {
 
       <div className="filters">
         <SearchField className="search" aria-label="Search services" placeholder="Search services, units, descriptions, VMs…" value={f.q} onChange={(v) => set('q', v, '')} />
+        <Select aria-label="Service scope" value={f.showSystem ? 'all' : 'hosting'} onChange={(v) => set('scope', v ?? 'hosting', 'hosting')} options={opts([['hosting', 'Hosting services'], ['all', 'All services']])} />
         <Select aria-label="Filter by VM" value={f.vm} onChange={(v) => set('vm', v ?? 'all', 'all')} options={[{ value: 'all', label: 'VM: All' }, ...vms.map((v) => ({ value: v.id, label: v.name }))]} />
         <Select aria-label="Filter by status" value={f.status} onChange={(v) => set('status', v ?? 'all', 'all')} options={opts([['all', 'Status: All'], ['running', 'Running'], ['stopped', 'Stopped'], ['failed', 'Failed'], ['missing', 'Not found']])} />
         <Select aria-label="Filter by enabled state" value={f.enabled} onChange={(v) => set('enabled', v ?? 'all', 'all')} options={opts([['all', 'Enabled: All'], ['enabled', 'Enabled'], ['disabled', 'Disabled']])} />
