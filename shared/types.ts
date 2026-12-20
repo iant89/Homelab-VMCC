@@ -3,6 +3,27 @@
 // ───────────────────────── VMs ─────────────────────────
 
 export type VmConnectionState = 'online' | 'offline' | 'unknown';
+export type SshAuthMethod = 'key' | 'password' | 'agent';
+
+export interface CredentialSummary {
+  id: string;
+  name: string;
+  username: string;
+  authMethod: SshAuthMethod;
+  privateKeyPath?: string;
+  createdAt: string;
+  hasPassword: boolean;
+  hasPassphrase: boolean;
+}
+
+export interface CredentialInput {
+  name: string;
+  username: string;
+  authMethod: SshAuthMethod;
+  privateKeyPath?: string;
+  password?: string;
+  passphrase?: string;
+}
 
 export interface VmConfig {
   id: string;
@@ -10,7 +31,9 @@ export interface VmConfig {
   host: string;
   port: number;
   username: string;
-  authMethod: 'key' | 'password' | 'agent';
+  /** Reference to a reusable encrypted SSH credential entry. */
+  credentialId?: string;
+  authMethod: SshAuthMethod;
   privateKeyPath?: string;
   passphrase?: string;
   password?: string;

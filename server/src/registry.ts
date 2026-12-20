@@ -124,10 +124,11 @@ export class ServiceRegistry extends EventEmitter {
 
   vmSummaries(): VmSummary[] {
     const all = this.list();
-    return this.vms.list().map(({ password, passphrase, ...vm }) => {
+    return this.vms.list().map(({ password: _password, passphrase: _passphrase, ...vm }) => {
       const mine = all.filter((s) => s.vmId === vm.id && s.available);
+      const credentialFlags = this.vms.credentialFlags(vm);
       return {
-        ...vm, hasPassword: !!password, hasPassphrase: !!passphrase, status: this.vms.status(vm.id),
+        ...vm, ...credentialFlags, status: this.vms.status(vm.id),
         serviceCount: mine.length, runningCount: mine.filter((s) => s.activeState === 'active').length,
         failedCount: mine.filter((s) => s.activeState === 'failed').length,
       };

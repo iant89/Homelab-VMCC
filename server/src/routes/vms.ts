@@ -10,6 +10,7 @@ const wrap = (fn: (req: Request, res: Response) => Promise<unknown> | unknown) =
 const host = z.string().trim().min(1).max(253).regex(/^[A-Za-z0-9_.:-]+$/, 'Invalid hostname').refine((h) => !h.startsWith('-'), 'Invalid hostname');
 const vmSchema = z.object({
   id: z.string().optional(),
+  credentialId: z.string().uuid().optional(),
   name: z.string().trim().min(1).max(60),
   host,
   port: z.number().int().min(1).max(65535).default(22),
@@ -21,6 +22,10 @@ const vmSchema = z.object({
   useSudo: z.boolean().default(false),
   serviceHost: z.string().trim().max(253).optional(),
   description: z.string().max(300).optional(),
+});
+const vmCreateSchema = vmSchema.superRefine((vm, ctx) => {
+  if (!vm.credentialId && vm.authMethod === 'password' && !vm.password) ctx.addIssue({ code: 'custom', path: ['password'], message: 'Select a vault credential or provide an SSH password' });
+  if (!vm.credentialId && vm.authMethod === 'key' && !vm.privateKeyPath) ctx.addIssue({ code: 'custom', path: ['privateKeyPath'], message: 'Select a vault credential or provide a private key path' });
 });
 
 export function vmsRouter(vms: VmManager, registry: ServiceRegistry) {
@@ -34,7 +39,7 @@ export function vmsRouter(vms: VmManager, registry: ServiceRegistry) {
   r.post('/', wrap(async (req, res) => {
     let vm;
     try {
-      vm = vms.create(vmSchema.parse(req.body));
+      vm = vms.create(vmCreateSchema.parse(req.body));
     } catch (e) {
       if (e instanceof z.ZodError) throw e;
       throw new HttpError(400, (e as Error).message);

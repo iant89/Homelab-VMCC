@@ -10,6 +10,7 @@ services:
       HOST: 0.0.0.0
       PORT: 4000
       VMCC_DATA_DIR: /data
+      VMCC_VAULT_KEY: ${VMCC_VAULT_KEY:-}
     ports:
       - "${VMCC_BIND_ADDRESS:-127.0.0.1}:${VMCC_PORT:-4000}:4000"
     volumes:

@@ -10,6 +10,7 @@ import { hub } from './hub.js';
 import { HttpError, ServiceRegistry } from './registry.js';
 import { servicesRouter } from './routes/services.js';
 import { vmsRouter } from './routes/vms.js';
+import { credentialsRouter } from './routes/credentials.js';
 import { proxmoxRouter } from './routes/proxmox.js';
 import { proxmoxManager } from './proxmox.js';
 import { originAllowed } from './security.js';
@@ -45,6 +46,7 @@ app.get('/api/events', (req, res) => {
 app.get('/api/snapshot', (_req, res) => res.json(snapshot()));
 
 app.use('/api/vms', vmsRouter(vms, registry));
+app.use('/api/credentials', credentialsRouter(vms));
 app.use('/api/services', servicesRouter(registry, vms));
 app.use('/api/proxmox', proxmoxRouter());
 
