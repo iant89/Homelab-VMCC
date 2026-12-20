@@ -56,6 +56,26 @@ const observation = z.discriminatedUnion('kind', [
     }).strict(),
   }).strict(),
   z.object({
+    kind: z.literal('kubernetes-namespace'),
+    nativeKey: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}:[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/),
+    detected: z.object({
+      context: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$/),
+      name: z.string().regex(/^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/),
+      status: z.enum(['active', 'terminating', 'unknown']),
+    }).strict(),
+  }).strict(),
+  z.object({
+    kind: z.literal('kubernetes-resource'),
+    nativeKey: z.string().max(512).regex(/^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}:(deployment|statefulset|daemonset|service|pod):[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?:[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?$/),
+    detected: z.object({
+      context: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$/),
+      resourceType: z.enum(['deployment', 'statefulset', 'daemonset', 'service', 'pod']),
+      namespace: z.string().regex(/^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/),
+      name: z.string().regex(/^[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?$/),
+      phase: z.enum(['pending', 'running', 'succeeded', 'failed', 'unknown']).optional(),
+    }).strict(),
+  }).strict(),
+  z.object({
     kind: z.literal('network-interface'),
     nativeKey: z.string().regex(/^[A-Za-z0-9_.@:-]{1,64}$/),
     detected: z.object({ operState: atom, addresses: z.string().max(8192).regex(/^[0-9a-f.:/, ]*$/) }).strict(),
@@ -165,7 +185,9 @@ export class DiscoveryInventory {
       const id = Number(resource.get(stage.targetId, stage.providerId, row.kind, row.nativeKey, now, now)?.id);
       resourceIds.set(`${row.kind}:${row.nativeKey}`, id);
       const name = row.kind === 'docker-container' || row.kind === 'podman-container' ? row.detected.containerName
-        : row.kind === 'proxmox-cluster' ? row.detected.connectionName
+        : row.kind === 'kubernetes-namespace' ? row.detected.name
+          : row.kind === 'kubernetes-resource' ? `${row.detected.namespace}/${row.detected.resourceType}/${row.detected.name}`
+            : row.kind === 'proxmox-cluster' ? row.detected.connectionName
           : row.kind === 'proxmox-node' ? row.detected.nodeName
             : row.kind === 'proxmox-guest' ? row.detected.name : row.nativeKey;
       const saved = insert.run(id, stage.jobId, stage.position, name, JSON.stringify(row.detected), now);

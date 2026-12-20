@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { AppSettings, Snapshot } from '../../shared/types.js';
-import { discoveryAllowlist, discoveryTargetAllowed, proxmoxDiscoveryAllowlist, proxmoxGuestSshMappings } from './discovery/targets.js';
+import { discoveryAllowlist, discoveryTargetAllowed, kubernetesDiscoveryContexts, proxmoxDiscoveryAllowlist, proxmoxGuestSshMappings } from './discovery/targets.js';
 import { hub } from './hub.js';
 import { HttpError, ServiceRegistry } from './registry.js';
 import { servicesRouter } from './routes/services.js';
@@ -56,6 +56,10 @@ const configuredProxmoxIds = proxmoxDiscoveryAllowlist(process.env.VMCC_DEMO ? u
 const savedProxmoxIds = new Set(proxmoxManager.list().map(connection => connection.id));
 const discoveryProxmoxIds = new Set([...configuredProxmoxIds].filter(id => savedProxmoxIds.has(id)));
 const sshTargetExists = (id: string) => discoveryTargetAllowed(id, vms.get(id), discoveryDemo, discoverySshIds);
+const configuredKubernetesContexts = kubernetesDiscoveryContexts(process.env.VMCC_DEMO ? undefined : process.env.VMCC_DISCOVERY_KUBERNETES_CONTEXTS);
+const discoveryKubernetesContexts = new Map(configuredKubernetesContexts
+  .filter(mapping => sshTargetExists(mapping.targetId))
+  .map(mapping => [mapping.targetId, mapping.context]));
 const guestSshMappings = new Map<string, { targetId: string; targetName: string; providers: string[] }>();
 for (const mapping of proxmoxGuestSshMappings(process.env.VMCC_DEMO ? undefined : process.env.VMCC_DISCOVERY_PROXMOX_GUEST_SSH_TARGETS)) {
   const vm = vms.get(mapping.targetId);
@@ -99,6 +103,10 @@ if (discoveryDemo || (!process.env.VMCC_DEMO && (discoverySshIds.size || discove
     const { podmanProvider } = await import('./discovery/podman.js');
     providers.set('podman', podmanProvider(transportFor, id => podmanIds.has(id) && sshTargetExists(id)));
   }
+  if (discoveryKubernetesContexts.size) {
+    const { kubernetesProvider } = await import('./discovery/kubernetes.js');
+    providers.set('kubernetes', kubernetesProvider(transportFor, id => discoveryKubernetesContexts.get(id), sshTargetExists));
+  }
   const networkIds = discoveryAllowlist(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_NETWORK_TARGETS,
     () => console.warn('[discovery] Local network discovery disabled: VMCC_DISCOVERY_NETWORK_TARGETS must contain registered VM IDs separated by commas.'));
   if (networkIds.size) {
@@ -133,11 +141,11 @@ if (discoveryDemo || (!process.env.VMCC_DEMO && (discoverySshIds.size || discove
     providers.set('http', httpIdentificationProvider(id => inventory.approvedEndpoints(id, probeUrls), probe,
       id => httpIds.has(id) && sshTargetExists(id)));
   }
-  const jobs = new DiscoveryJobs(db, providers);
+  const jobs = new DiscoveryJobs(db, providers, () => registry.discoveryProvenance());
   wakeDiscovery = () => { void jobs.drain().catch(() => console.error('[discovery] worker failed')); };
   app.use('/api/discovery', discoveryRouter(jobs, targetExists, wakeDiscovery, () => {
     const sshTargets = vms.list().filter(vm => sshTargetExists(vm.id)).map(({ id, name }) => ({
-      id, name, providers: ['platform', 'systemd', 'docker', 'podman', 'network', 'process', 'http'].filter(provider => jobs.providerApplies(provider, id)),
+      id, name, providers: ['platform', 'systemd', 'docker', 'podman', 'kubernetes', 'network', 'process', 'http'].filter(provider => jobs.providerApplies(provider, id)),
     }));
     const pveTargets = proxmoxManager.list().filter(connection => discoveryProxmoxIds.has(connection.id)).map(connection => ({
       id: `proxmox:${connection.id}`, name: `${connection.name} (Proxmox)`, providers: ['proxmox'],

@@ -64,6 +64,55 @@ test('startup preserves completed stages and retries only safe interrupted stage
   }
 });
 
+test('retention bounds terminal history but preserves active work, imported provenance, and user review data', async t => {
+  const db = fixture(t)();
+  const protectedProvenance = { jobIds: new Set(['imported-job']), resourceIds: new Set([1]) };
+  const jobs = new DiscoveryJobs(db, new Map(), () => protectedProvenance, { maxCompletedJobs: 1, maxAgeMs: 100 });
+  db.exec(`INSERT INTO jobs VALUES
+    ('imported-job','target','succeeded',NULL,1,1),
+    ('old-job','target','failed',NULL,2,2),
+    ('recent-job','target','succeeded',NULL,950,950),
+    ('newest-job','target','partial',NULL,960,960),
+    ('active-job','target','running',NULL,1,1);
+    INSERT INTO stages (job_id,position,provider_id,state) VALUES
+      ('imported-job',0,'fixture','succeeded'),('old-job',0,'fixture','failed'),
+      ('recent-job',0,'fixture','succeeded'),('newest-job',0,'fixture','succeeded'),
+      ('active-job',0,'fixture','running');
+    INSERT INTO resources VALUES
+      (1,'target','systemd','systemd-service','imported.service',1,1),
+      (2,'target','systemd','systemd-service','old.service',2,2),
+      (3,'target','systemd','systemd-service','new.service',960,960),
+      (4,'target','systemd','systemd-service','user-review.service',1,1);
+    INSERT INTO observations VALUES (1,'imported-job',0,'imported.service','{}',1);
+    INSERT INTO observations VALUES (2,'recent-job',0,'old.service','{}',950);
+    INSERT INTO observations VALUES (3,'newest-job',0,'new.service','{}',960);
+    INSERT INTO resource_overrides VALUES (4,'Important service',NULL);`);
+  const result = jobs.pruneHistory(1000);
+  assert.deepEqual(result, { jobs: 2, resources: 1 });
+  assert.equal(jobs.read('imported-job')?.job.state, 'succeeded', 'import source job survives age retention');
+  assert.equal(jobs.read('newest-job')?.job.state, 'partial', 'most recent completed job survives count retention');
+  assert.equal(jobs.read('active-job')?.job.state, 'running', 'active job is never pruned');
+  assert.equal(jobs.read('old-job'), undefined);
+  assert.equal(jobs.read('recent-job'), undefined);
+  assert.equal(db.prepare('SELECT count(*) AS total FROM resources WHERE id = 1').get()?.total, 1);
+  assert.equal(db.prepare('SELECT count(*) AS total FROM resources WHERE id = 2').get()?.total, 0);
+  assert.equal(db.prepare('SELECT display_name FROM resource_overrides WHERE resource_id = 4').get()?.display_name, 'Important service');
+});
+
+test('unreachable target fixture keeps successful stages and exposes no transport details', async t => {
+  const jobs = new DiscoveryJobs(fixture(t)(), new Map([
+    ['platform', { run: async () => [{ kind: 'platform' as const, nativeKey: 'host' as const, detected: { os: 'linux' as const, architecture: 'x86_64' } }] }],
+    ['docker', { run: async () => { throw new Error('connect ECONNREFUSED 10.0.0.25:22; password=do-not-log'); } }],
+  ]));
+  const id = jobs.create('fixture-unreachable', ['platform', 'docker']);
+  await jobs.drain();
+  assert.equal(jobs.read(id)?.job.state, 'partial');
+  assert.deepEqual(jobs.read(id)?.stages.map(stage => stage.state), ['succeeded', 'failed']);
+  assert.deepEqual(jobs.readInventory(id)?.map(row => row.kind), ['platform']);
+  const detail = JSON.stringify(jobs.read(id));
+  assert.doesNotMatch(detail, /10\.0\.0\.25|do-not-log|ECONNREFUSED/);
+});
+
 test('provider failure preserves other stage outcomes and does not persist raw errors', async t => {
   const jobs = new DiscoveryJobs(fixture(t)(), new Map([
     ['fail', { run: async () => { throw new Error('raw sensitive text'); } }],

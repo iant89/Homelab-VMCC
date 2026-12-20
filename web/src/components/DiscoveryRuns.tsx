@@ -10,7 +10,9 @@ const warningCodes: Record<string, string> = {
   stage_interrupted: 'A stage was interrupted and could not be retried.',
   stage_requeued: 'An interrupted stage was queued for retry.',
   provider_unavailable: 'A requested provider is no longer available.',
-  provider_partial: 'A provider returned partial inventory; some resources were unavailable.'
+  provider_partial: 'A provider returned partial inventory; some resources were unavailable.',
+  kubernetes_namespaces_unavailable: 'Kubernetes namespaces could not be listed; remaining namespace and workload results are partial.',
+  kubernetes_resources_unavailable: 'Kubernetes workloads and services could not be listed; namespace results are partial.'
 };
 
 type ImportHandler = (rows: ImportResult[]) => void;
@@ -50,6 +52,7 @@ function InventoryTree({ rows, comparison, target, jobId, onEdit, onReview, onIm
   const endpoint = discoveryBrowserUrl(current?.overrides?.endpointUrl ?? '');
   const labels: Record<string, string> = { platform: 'Platform', 'systemd-service': 'Systemd services', 'docker-container': 'Docker containers', 'podman-container': 'Podman containers',
     'network-interface': 'Network interfaces', 'network-listener': 'Local listeners', 'process-group': 'Process groups', 'http-endpoint': 'HTTP endpoint observations',
+    'kubernetes-namespace': 'Kubernetes namespaces', 'kubernetes-resource': 'Kubernetes resources',
     'proxmox-cluster': 'Proxmox connections', 'proxmox-node': 'Proxmox nodes', 'proxmox-guest': 'Proxmox guests' };
   return <details><summary>{rows.length} inventory observations</summary>
     <div className="ssh-validation-controls">
@@ -168,7 +171,7 @@ function InventoryGroup({ label, rows, initiallyOpen, expandAll, selected, onSel
         disabled={bulkBusy || (!bulkIds.includes(row.resource_id) && bulkIds.length >= MAX_DISCOVERY_IMPORT)}
         onChange={event => onSelectForImport(row.resource_id, event.target.checked)} />}
       <button type="button" aria-pressed={selected === row.resource_id} onClick={() => onSelect(row.resource_id)}>
-        {row.overrides?.displayName ?? row.name}{(row.detected.activeState || row.detected.state) ? ` · ${row.detected.activeState || row.detected.state}` : ''}
+        {row.overrides?.displayName ?? row.name}{(row.detected.activeState || row.detected.state || row.detected.phase) ? ` · ${row.detected.activeState || row.detected.state || row.detected.phase}` : ''}
       </button>
       {comparisonByResource.get(row.resource_id) && <small> · {comparisonByResource.get(row.resource_id)!.status}</small>}
       {row.ignored && <small> · ignored</small>}

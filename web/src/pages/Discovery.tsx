@@ -8,12 +8,14 @@ export function DiscoveryPage() {
   const [target, setTarget] = useState('');
   const [docker, setDocker] = useState(false);
   const [podman, setPodman] = useState(false);
+  const [kubernetes, setKubernetes] = useState(false);
   const [network, setNetwork] = useState(false);
   const [processes, setProcesses] = useState(false);
   const [http, setHttp] = useState(false);
   const availableProviders = config?.targets.find(vm => vm.id === target)?.providers ?? [];
   const dockerAvailable = availableProviders.includes('docker');
   const podmanAvailable = availableProviders.includes('podman');
+  const kubernetesAvailable = availableProviders.includes('kubernetes');
   const networkAvailable = availableProviders.includes('network');
   const processesAvailable = availableProviders.includes('process');
   const httpAvailable = availableProviders.includes('http');
@@ -46,6 +48,7 @@ export function DiscoveryPage() {
         provider === 'platform' || provider === 'systemd' || provider === 'proxmox' ||
         (provider === 'docker' && docker && dockerAvailable) ||
         (provider === 'podman' && podman && podmanAvailable) ||
+        (provider === 'kubernetes' && kubernetes && kubernetesAvailable) ||
         (provider === 'network' && network && networkAvailable) ||
         (provider === 'process' && processes && processesAvailable) ||
         (provider === 'http' && http && httpAvailable));
@@ -62,11 +65,11 @@ export function DiscoveryPage() {
 
   return <main className="ssh-validation">
     <h1>Discovery Center</h1>
-    <p>Discover an eligible SSH-managed Linux host or an explicitly authorized Proxmox connection. Results are saved separately; Proxmox discovery is read-only and does not access guest operating systems.</p>
+    <p>Discover an eligible SSH-managed Linux host, an explicitly authorized Proxmox connection, or a separately configured Kubernetes context. Results are saved separately; Proxmox discovery is read-only and does not access guest operating systems.</p>
     {config?.mode === 'demo' && <p role="status"><strong>Demo mode:</strong> Jobs use mock targets, not real SSH connections.</p>}
     {config && <form className="ssh-validation-controls" onSubmit={event => { event.preventDefault(); void start(); }}>
       <label htmlFor="discovery-target">Eligible target</label>
-      <select id="discovery-target" value={target} disabled={busy || !config.targets.length} onChange={event => { setTarget(event.target.value); setDocker(false); setPodman(false); setNetwork(false); setProcesses(false); setHttp(false); }}>
+      <select id="discovery-target" value={target} disabled={busy || !config.targets.length} onChange={event => { setTarget(event.target.value); setDocker(false); setPodman(false); setKubernetes(false); setNetwork(false); setProcesses(false); setHttp(false); }}>
         {!config.targets.length && <option value="">No eligible targets</option>}
         {config.targets.map(vm => <option key={vm.id} value={vm.id}>{vm.name} ({vm.id})</option>)}
       </select>
@@ -74,6 +77,8 @@ export function DiscoveryPage() {
         onChange={event => setDocker(event.target.checked)} /> Include Docker containers</label>}
       {podmanAvailable && <label><input type="checkbox" checked={podman} disabled={busy}
         onChange={event => setPodman(event.target.checked)} /> Include Podman containers</label>}
+      {kubernetesAvailable && <label><input type="checkbox" checked={kubernetes} disabled={busy}
+        onChange={event => setKubernetes(event.target.checked)} /> Include Kubernetes resources</label>}
       {networkAvailable && <label><input type="checkbox" checked={network} disabled={busy}
         onChange={event => setNetwork(event.target.checked)} /> Include local interfaces and listeners</label>}
       {processesAvailable && <label><input type="checkbox" checked={processes} disabled={busy}

@@ -1,6 +1,7 @@
 import { VM_ID_RE } from '../vms.js';
 
 export type ProxmoxGuestSshMapping = { connectionId: string; guestType: 'qemu' | 'lxc'; vmid: string; targetId: string };
+export type KubernetesContextTarget = { targetId: string; context: string };
 const connectionUuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
 /** Operator-controlled opt-in; invalid input fails closed. */
@@ -53,6 +54,35 @@ export function proxmoxGuestSshMappings(raw: string | undefined,
     rows.push({ connectionId, guestType: guestType as 'qemu' | 'lxc', vmid, targetId });
   }
   return rows;
+}
+
+/** Explicitly selects one preconfigured kubeconfig context for each registered SSH target. */
+export function kubernetesDiscoveryContexts(raw: string | undefined,
+  warn: (message: string) => void = console.warn): KubernetesContextTarget[] {
+  if (!raw?.trim()) return [];
+  const entries = raw.split(',').map(value => value.trim());
+  if (entries.length > 100) {
+    warn('[discovery] Kubernetes discovery disabled: VMCC_DISCOVERY_KUBERNETES_CONTEXTS exceeds its target limit.');
+    return [];
+  }
+  const entry = /^([a-z0-9][a-z0-9_-]{0,62})=([A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127})$/;
+  const seen = new Set<string>();
+  const mappings: KubernetesContextTarget[] = [];
+  for (const value of entries) {
+    const match = entry.exec(value);
+    if (!match || !VM_ID_RE.test(match[1])) {
+      warn('[discovery] Kubernetes discovery disabled: VMCC_DISCOVERY_KUBERNETES_CONTEXTS contains an invalid mapping.');
+      return [];
+    }
+    const [, targetId, context] = match;
+    if (seen.has(targetId)) {
+      warn('[discovery] Kubernetes discovery disabled: duplicate SSH target in VMCC_DISCOVERY_KUBERNETES_CONTEXTS.');
+      return [];
+    }
+    seen.add(targetId);
+    mappings.push({ targetId, context });
+  }
+  return mappings;
 }
 
 export function discoveryTargetAllowed(id: string, vm: { mock?: unknown } | undefined, demo: boolean, sshIds: ReadonlySet<string>): boolean {

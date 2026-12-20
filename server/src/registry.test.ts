@@ -67,6 +67,7 @@ test('individual import is durable, repeat-safe, and preserves metadata across l
   assert.equal(reopened.get(id)?.notes, 'Managed review');
   assert.equal(reopened.get(id)?.hasCustomDisplayName, false);
   assert.equal(reopened.get(id)?.discoveryOrigin?.jobId, 'first');
+  assert.deepEqual(reopened.discoveryProvenance(), { jobIds: new Set(['first']), resourceIds: new Set([1]) });
   assert.equal(reopened.list().filter(service => service.id === id).length, 1);
   assert.equal(reopened.get(id)?.serviceUrl, undefined);
   reopened.flush();
