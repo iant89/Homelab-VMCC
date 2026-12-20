@@ -29,6 +29,12 @@ export function proxmoxRouter() {
   });
   r.post('/:id/test', wrap(async (req, res) => res.json(await proxmoxManager.test(req.params.id))));
   r.get('/:id/guests', wrap(async (req, res) => res.json(await proxmoxManager.guests(req.params.id))));
+  r.get('/:id/guests/:node/:type/:vmid/ips', wrap(async (req, res) => {
+    const node = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/).parse(req.params.node);
+    const type = z.enum(['qemu', 'lxc']).parse(req.params.type);
+    const vmid = z.coerce.number().int().positive().safe().parse(req.params.vmid);
+    res.json(await proxmoxManager.guestIps(req.params.id, node, type, vmid));
+  }));
   r.post('/:id/guests/:node/:type/:vmid/:action', wrap(async (req, res) => {
     const type = z.enum(['qemu', 'lxc']).parse(req.params.type);
     const action = z.enum(['start', 'shutdown', 'reboot']).parse(req.params.action);

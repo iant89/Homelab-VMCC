@@ -100,11 +100,19 @@ export function VmDetailPage() {
   );
 }
 
-function VmForm({ vm, onClose }: { vm?: VmSummary; onClose(): void }) {
+export function VmForm({ vm, onClose, defaults, onCreated }: {
+  vm?: VmSummary;
+  onClose(): void;
+  defaults?: Partial<VmInput>;
+  onCreated?: (created: VmSummary) => void;
+}) {
   const navigate = useNavigate();
   const [f, setF] = useState<VmInput>({
-    name: vm?.name ?? '', host: vm?.host ?? '', port: vm?.port ?? 22, username: vm?.username ?? '', authMethod: vm?.authMethod ?? 'key',
-    privateKeyPath: vm?.privateKeyPath ?? '~/.ssh/id_ed25519', useSudo: vm?.useSudo ?? false, serviceHost: vm?.serviceHost ?? '', description: vm?.description ?? '',
+    id: vm?.id ?? defaults?.id,
+    name: vm?.name ?? defaults?.name ?? '', host: vm?.host ?? defaults?.host ?? '', port: vm?.port ?? defaults?.port ?? 22,
+    username: vm?.username ?? defaults?.username ?? '', authMethod: vm?.authMethod ?? defaults?.authMethod ?? 'key',
+    privateKeyPath: vm?.privateKeyPath ?? defaults?.privateKeyPath ?? '~/.ssh/id_ed25519', useSudo: vm?.useSudo ?? defaults?.useSudo ?? false,
+    serviceHost: vm?.serviceHost ?? defaults?.serviceHost ?? '', description: vm?.description ?? defaults?.description ?? '',
   });
   const [secret, setSecret] = useState('');
   const [err, setErr] = useState<string>();
@@ -116,7 +124,12 @@ function VmForm({ vm, onClose }: { vm?: VmSummary; onClose(): void }) {
     if (f.authMethod === 'password' && secret) body.password = secret;
     if (f.authMethod === 'key' && secret) body.passphrase = secret;
     try {
-      if (vm) await api.vms.update(vm.id, body); else { const c = await api.vms.create(body); navigate(`/vms/${c.id}`); }
+      if (vm) await api.vms.update(vm.id, body);
+      else {
+        const created = await api.vms.create(body);
+        if (onCreated) onCreated(created);
+        else navigate(`/vms/${created.id}`);
+      }
       onClose();
     } catch (e) { setErr((e as Error).message); } finally { setSaving(false); }
   };

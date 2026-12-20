@@ -1,8 +1,9 @@
 import http from 'node:http';
 import https from 'node:https';
 import { randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 import { JsonStore } from './store.js';
-import type { ProxmoxConnection, ProxmoxConnectionInput, ProxmoxGuest } from '../../shared/proxmox.js';
+import type { ProxmoxConnection, ProxmoxConnectionInput, ProxmoxGuest, ProxmoxGuestIpResult } from '../../shared/proxmox.js';
 
 interface SavedConnection extends Omit<ProxmoxConnection, 'hasTokenSecret'> { tokenSecret: string }
 const store = new JsonStore<{ connections: SavedConnection[] }>('proxmox.json', { connections: [] });
@@ -18,6 +19,74 @@ const safeUrl = (input: string) => {
   u.pathname = u.pathname.replace(/\/$/, '');
   return u.toString().replace(/\/$/, '');
 };
+
+export function clusterResourceGuests(rows: unknown, connectionId: string, connectionName: string): ProxmoxGuest[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.flatMap((value: any) => {
+    if (!value || (value.type !== 'qemu' && value.type !== 'lxc') || typeof value.node !== 'string' ||
+        !Number.isSafeInteger(Number(value.vmid)) || Number(value.vmid) < 1) return [];
+    const type = value.type as ProxmoxGuest['type'];
+    const vmid = Number(value.vmid);
+    const name = typeof value.name === 'string' && value.name ? value.name : `${type === 'qemu' ? 'VM' : 'Container'} ${vmid}`;
+    return [{
+      connectionId, connectionName, node: value.node, vmid, type, name,
+      status: typeof value.status === 'string' ? value.status : 'unknown',
+      cpus: typeof value.maxcpu === 'number' ? value.maxcpu : typeof value.cpus === 'number' ? value.cpus : undefined,
+      maxmem: typeof value.maxmem === 'number' ? value.maxmem : undefined,
+      maxdisk: typeof value.maxdisk === 'number' ? value.maxdisk : undefined,
+    }];
+  }).sort((a, b) => a.vmid - b.vmid);
+}
+
+function normalizeGuestIp(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 128) return undefined;
+  // PVE can report interface prefixes and IPv6 scope IDs; neither belongs in the SSH host field.
+  const address = value.trim().replace(/\/[0-9]{1,3}$/, '').replace(/%[A-Za-z0-9_.-]+$/, '');
+  const mapped = /^::ffff:(.+)$/i.exec(address);
+  if (mapped) return normalizeGuestIp(mapped[1]);
+  const family = isIP(address);
+  if (family === 4) {
+    const octets = address.split('.').map(Number);
+    if (octets[0] === 0 || octets[0] === 127 || (octets[0] === 169 && octets[1] === 254) || octets[0] >= 224) return undefined;
+    return address;
+  }
+  if (family === 6) {
+    const normalized = address.toLowerCase();
+    if (normalized === '::' || normalized === '::1' || normalized.startsWith('fe8') || normalized.startsWith('fe9') ||
+        normalized.startsWith('fea') || normalized.startsWith('feb') || normalized.startsWith('ff')) return undefined;
+    return address;
+  }
+  return undefined;
+}
+
+/** Extract only unicast host addresses from the documented QEMU-agent/LXC interface shapes. */
+export function proxmoxGuestAddresses(payload: unknown): string[] {
+  const container = (value: unknown): Record<string, any> | undefined =>
+    value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : undefined;
+  const wrapped = container(payload);
+  const body = wrapped?.result ?? wrapped?.interfaces ?? payload;
+  const interfaces = Array.isArray(body) ? body : Array.isArray(container(body)?.interfaces) ? container(body)!.interfaces : [];
+  const addresses = new Set<string>();
+  for (const iface of interfaces.slice(0, 128)) {
+    const row = container(iface);
+    if (!row) continue;
+    const candidates: unknown[] = [];
+    const ipRows = row['ip-addresses'] ?? row.ip_addresses ?? row.addresses;
+    if (Array.isArray(ipRows)) {
+      for (const ipRow of ipRows.slice(0, 64)) {
+        const ip = container(ipRow);
+        candidates.push(ip?.['ip-address'] ?? ip?.ip_address ?? ip?.address ?? ipRow);
+      }
+    }
+    candidates.push(row.inet, row.inet6, row.ip, row.address);
+    for (const candidate of candidates) {
+      const normalized = normalizeGuestIp(candidate);
+      if (normalized) addresses.add(normalized);
+      if (addresses.size >= 32) return [...addresses];
+    }
+  }
+  return [...addresses];
+}
 
 export class ProxmoxManager {
   list(): ProxmoxConnection[] { return store.data.connections.map(publicView); }
@@ -81,19 +150,53 @@ export class ProxmoxManager {
   }
   async guests(id: string): Promise<ProxmoxGuest[]> {
     const c = this.get(id);
+    // The cluster resource endpoint is the canonical cross-node inventory API. Some PVE versions
+    // or ACL combinations do not expose it, so retain the per-node endpoints as a compatibility fallback.
+    try {
+      const resources = await this.request<unknown>(c, '/cluster/resources?type=vm');
+      const clustered = clusterResourceGuests(resources, c.id, c.name);
+      if (clustered.length) return clustered;
+    } catch {
+      // Fall back to the per-node API below; never log raw API errors or token-related details.
+    }
     const nodes = await this.request<Array<{ node: string }>>(c, '/nodes');
+    if (!Array.isArray(nodes)) throw new Error('Proxmox returned an invalid node list');
     const all = await Promise.all(nodes.map(async ({ node }) => {
-      const [qemu, lxc] = await Promise.all([
-        this.request<any[]>(c, `/nodes/${encodeURIComponent(node)}/qemu`),
-        this.request<any[]>(c, `/nodes/${encodeURIComponent(node)}/lxc`),
+      const [qemuResult, lxcResult] = await Promise.all([
+        this.request<unknown>(c, `/nodes/${encodeURIComponent(node)}/qemu`),
+        this.request<unknown>(c, `/nodes/${encodeURIComponent(node)}/lxc`),
       ]);
+      const qemu = Array.isArray(qemuResult) ? qemuResult : [];
+      const lxc = Array.isArray(lxcResult) ? lxcResult : [];
       return [
-        ...qemu.map((g) => ({ connectionId: c.id, connectionName: c.name, node, vmid: g.vmid, type: 'qemu' as const, name: g.name || `VM ${g.vmid}`, status: g.status, cpus: g.cpus, maxmem: g.maxmem, maxdisk: g.maxdisk })),
-        ...lxc.map((g) => ({ connectionId: c.id, connectionName: c.name, node, vmid: g.vmid, type: 'lxc' as const, name: g.name || `Container ${g.vmid}`, status: g.status, cpus: g.cpus, maxmem: g.maxmem, maxdisk: g.maxdisk })),
+        ...qemu.map((g: any) => ({ connectionId: c.id, connectionName: c.name, node, vmid: g.vmid, type: 'qemu' as const, name: g.name || `VM ${g.vmid}`, status: g.status, cpus: g.cpus, maxmem: g.maxmem, maxdisk: g.maxdisk })),
+        ...lxc.map((g: any) => ({ connectionId: c.id, connectionName: c.name, node, vmid: g.vmid, type: 'lxc' as const, name: g.name || `Container ${g.vmid}`, status: g.status, cpus: g.cpus, maxmem: g.maxmem, maxdisk: g.maxdisk })),
       ];
     }));
     return all.flat().sort((a, b) => a.vmid - b.vmid);
   }
+  async guestIps(id: string, node: string, type: 'qemu' | 'lxc', vmid: number): Promise<ProxmoxGuestIpResult> {
+    const c = this.get(id);
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(node) || !Number.isSafeInteger(vmid) || vmid < 1) {
+      throw new Error('Invalid Proxmox guest identity');
+    }
+    const source = type === 'qemu' ? 'qemu-guest-agent' as const : 'lxc-host' as const;
+    const apiPath = type === 'qemu'
+      ? `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/agent/network-get-interfaces`
+      : `/nodes/${encodeURIComponent(node)}/lxc/${vmid}/interfaces`;
+    try {
+      const payload = await this.request<unknown>(c, apiPath);
+      const addresses = proxmoxGuestAddresses(payload);
+      return addresses.length ? { addresses, source } : { addresses, source, warning: 'no-addresses-reported' };
+    } catch {
+      // Keep upstream errors generic: API responses can contain infrastructure details.
+      return {
+        addresses: [], source,
+        warning: type === 'qemu' ? 'guest-agent-unavailable' : 'interface-query-unavailable',
+      };
+    }
+  }
+
   /** Bounded, read-only snapshot for the discovery provider. */
   async discoverySnapshot(id: string): Promise<unknown> {
     const c = this.get(id);

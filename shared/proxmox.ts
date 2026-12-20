@@ -23,3 +23,9 @@ export interface ProxmoxGuest {
   maxmem?: number;
   maxdisk?: number;
 }
+
+export interface ProxmoxGuestIpResult {
+  addresses: string[];
+  source: 'qemu-guest-agent' | 'lxc-host';
+  warning?: 'guest-agent-unavailable' | 'no-addresses-reported' | 'interface-query-unavailable';
+}
