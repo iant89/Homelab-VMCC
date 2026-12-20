@@ -14,6 +14,14 @@ export type ResourceRelationship = {
   evidence: 'same-registered-target' | 'proxmox-parent-key' | 'explicit-operator-target';
 };
 export type GuestDiscoveryJob = { jobId: string; targetId: string; state: string; createdAt: number };
+export type ProviderComparison = {
+  providerId: string;
+  comparable: boolean;
+  reason?: 'stage-incomplete' | 'partial-results';
+  previousJobId: string | null;
+  changes: { resourceId: number; status: 'first-seen' | 'added' | 'changed' | 'unchanged'; changedFields: string[] }[];
+  notSeen: { resourceId: number; kind: string; nativeKey: string; name: string }[];
+};
 export const processName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.:@+\/-]{0,63}$/);
 const observation = z.discriminatedUnion('kind', [
   z.object({
@@ -189,6 +197,58 @@ export class DiscoveryInventory {
       for (const mapping of mappings) guestLink.run(stage.jobId, Number(mapping.guest_resource_id), guestPlatformId);
     }
     this.reconcileHostRelationships(stage.jobId, stage.targetId);
+  }
+
+  /** Compare only complete successful provider snapshots; partial results never imply disappearance. */
+  compareJob(jobId: string): ProviderComparison[] {
+    const job = this.db.prepare('SELECT target_id FROM jobs WHERE id = ?').get(jobId);
+    if (!job) return [];
+    const stages = this.db.prepare(`SELECT s.position, s.provider_id, s.state,
+        EXISTS (SELECT 1 FROM job_events e WHERE e.job_id = s.job_id AND e.position = s.position AND e.code = 'stage_succeeded') AS completed,
+        EXISTS (SELECT 1 FROM job_events e WHERE e.job_id = s.job_id AND e.position = s.position AND e.code = 'provider_partial') AS partial
+      FROM stages s WHERE s.job_id = ? ORDER BY s.position`).all(jobId);
+    return stages.map(stage => {
+      const providerId = String(stage.provider_id);
+      const base: ProviderComparison = {
+        providerId, comparable: false, previousJobId: null, changes: [], notSeen: [],
+      };
+      if (stage.state !== 'succeeded' || !Number(stage.completed)) return { ...base, reason: 'stage-incomplete' as const };
+      if (Number(stage.partial)) return { ...base, reason: 'partial-results' as const };
+
+      const previous = this.db.prepare(`SELECT j.id AS job_id, e.id AS event_id, s.position
+        FROM job_events e JOIN stages s ON s.job_id = e.job_id AND s.position = e.position
+        JOIN jobs j ON j.id = s.job_id
+        WHERE j.target_id = ? AND s.provider_id = ? AND e.code = 'stage_succeeded' AND e.id < (
+          SELECT MIN(current_event.id) FROM job_events current_event
+          WHERE current_event.job_id = ? AND current_event.position = ? AND current_event.code = 'stage_succeeded'
+        ) AND NOT EXISTS (
+          SELECT 1 FROM job_events partial_event WHERE partial_event.job_id = j.id
+            AND partial_event.position = s.position AND partial_event.code = 'provider_partial'
+        ) ORDER BY e.id DESC LIMIT 1`).get(String(job.target_id), providerId, jobId, Number(stage.position));
+      const currentRows = this.db.prepare(`SELECT r.id, r.kind, r.native_key, o.name, o.detected_json
+        FROM observations o JOIN resources r ON r.id = o.resource_id
+        WHERE o.job_id = ? AND o.position = ? ORDER BY r.kind, r.native_key`).all(jobId, Number(stage.position));
+      const previousRows = previous ? this.db.prepare(`SELECT r.id, r.kind, r.native_key, o.name, o.detected_json
+        FROM observations o JOIN resources r ON r.id = o.resource_id
+        WHERE o.job_id = ? AND o.position = ? ORDER BY r.kind, r.native_key`).all(String(previous.job_id), Number(previous.position)) : [];
+      const previousByKey = new Map(previousRows.map(row => [`${row.kind}:${row.native_key}`, row]));
+      const currentKeys = new Set<string>();
+      const changes = currentRows.map(row => {
+        const key = `${row.kind}:${row.native_key}`;
+        currentKeys.add(key);
+        const before = previousByKey.get(key);
+        if (!before) return { resourceId: Number(row.id), status: previous ? 'added' as const : 'first-seen' as const, changedFields: [] };
+        const oldDetected = JSON.parse(String(before.detected_json)) as Record<string, unknown>;
+        const newDetected = JSON.parse(String(row.detected_json)) as Record<string, unknown>;
+        const changedFields = [...new Set([...Object.keys(oldDetected), ...Object.keys(newDetected)])]
+          .filter(field => JSON.stringify(oldDetected[field]) !== JSON.stringify(newDetected[field])).sort();
+        return { resourceId: Number(row.id), status: changedFields.length ? 'changed' as const : 'unchanged' as const, changedFields };
+      });
+      const notSeen = previousRows.filter(row => !currentKeys.has(`${row.kind}:${row.native_key}`)).map(row => ({
+        resourceId: Number(row.id), kind: String(row.kind), nativeKey: String(row.native_key), name: String(row.name),
+      }));
+      return { providerId, comparable: true, previousJobId: previous ? String(previous.job_id) : null, changes, notSeen };
+    });
   }
 
   /** Link target-scoped observations only when the same job contains its platform identity. */

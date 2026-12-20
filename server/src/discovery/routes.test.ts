@@ -165,6 +165,11 @@ test('REST submission persists before waking the worker; reads do not drive prog
   assert.equal(page.jobs[0].id, body.job.id);
   assert.equal(page.nextOffset, null);
   const before = await (await fetch(`${base}${detail}/inventory`)).json();
+  assert.deepEqual(before.comparison, [{
+    providerId: 'systemd', comparable: true, previousJobId: null,
+    changes: before.inventory.map((row: { resource_id: number }) => ({ resourceId: row.resource_id, status: 'first-seen', changedFields: [] })),
+    notSeen: [],
+  }]);
   const id = before.inventory[0].resource_id;
   const serviceId = before.inventory.find((row: { kind: string }) => row.kind === 'systemd-service').resource_id;
   const importPath = `${detail}/inventory/${serviceId}/import`;

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { MAX_DISCOVERY_IMPORT, type ImportResult } from '../../../shared/discovery-import';
 import { DiscoveryBulkImport } from './DiscoveryBulkImport';
 import { discoveryBrowserUrl } from '../../../shared/discovery-url';
-import { discoveryRequest, type Detail, type ResourceOverrides, type Row, type Run, type SavedJob } from '../discovery-api';
+import { discoveryRequest, type Detail, type ProviderComparison, type ResourceOverrides, type Row, type Run, type SavedJob } from '../discovery-api';
 
 const warningCodes: Record<string, string> = {
   stage_failed: 'A provider stage failed.',
@@ -16,7 +16,7 @@ const warningCodes: Record<string, string> = {
 type ImportHandler = (rows: ImportResult[]) => void;
 type EditHandler = (resourceId: number, overrides: ResourceOverrides) => void;
 
-export function RunResult({ run: { detail, rows }, title, onEdit, onImport, endpointTests, onGuestDiscovery }: { run: Run; title: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
+export function RunResult({ run: { detail, rows, comparison }, title, onEdit, onImport, endpointTests, onGuestDiscovery }: { run: Run; title: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
   const warnings = (detail.events ?? []).filter(event => warningCodes[event.code]);
   const completed = detail.stages.filter(stage => ['succeeded', 'failed', 'skipped', 'cancelled'].includes(stage.state)).length;
   return <section>
@@ -26,11 +26,11 @@ export function RunResult({ run: { detail, rows }, title, onEdit, onImport, endp
     <p>{completed} of {detail.stages.length} stages finished</p>
     <ul>{detail.stages.map(stage => <li key={stage.provider_id}>{stage.provider_id}: {stage.state} ({stage.attempts} attempts)</li>)}</ul>
     {warnings.length > 0 && <ul aria-label="Job warnings">{warnings.map(event => <li key={event.id}>{warningCodes[event.code]}</li>)}</ul>}
-    {rows && <InventoryTree rows={rows} target={detail.job.target_id} jobId={detail.job.id} onEdit={onEdit} onImport={onImport} endpointTests={endpointTests} onGuestDiscovery={onGuestDiscovery} />}
+    {rows && <InventoryTree rows={rows} comparison={comparison ?? []} target={detail.job.target_id} jobId={detail.job.id} onEdit={onEdit} onImport={onImport} endpointTests={endpointTests} onGuestDiscovery={onGuestDiscovery} />}
   </section>;
 }
 
-function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests, onGuestDiscovery }: { rows: Row[]; target: string; jobId: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
+function InventoryTree({ rows, comparison, target, jobId, onEdit, onImport, endpointTests, onGuestDiscovery }: { rows: Row[]; comparison: ProviderComparison[]; target: string; jobId: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('');
   const [selected, setSelected] = useState<number>();
@@ -44,6 +44,7 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests, o
   const visible = rows.filter(row => (!kind || row.kind === kind) &&
     `${row.native_key} ${row.overrides?.displayName ?? ''} ${row.kind} ${row.provider_id} ${Object.values(row.detected).join(' ')}`.toLowerCase().includes(needle));
   const current = rows.find(row => row.resource_id === selected);
+  const comparisonByResource = new Map(comparison.flatMap(provider => provider.changes.map(change => [change.resourceId, change] as const)));
   const endpoint = discoveryBrowserUrl(current?.overrides?.endpointUrl ?? '');
   const labels: Record<string, string> = { platform: 'Platform', 'systemd-service': 'Systemd services', 'docker-container': 'Docker containers', 'podman-container': 'Podman containers',
     'network-interface': 'Network interfaces', 'network-listener': 'Local listeners', 'process-group': 'Process groups', 'http-endpoint': 'HTTP endpoint observations',
@@ -57,6 +58,21 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests, o
       </select></label>
     </div>
     <p>{visible.length} of {rows.length} observations</p>
+    {comparison.length > 0 && <section aria-label="Historical comparison" className="discovery-comparison">
+      <h4>Comparison with previous complete runs</h4>
+      <p>Only complete successful provider snapshots are compared. A resource not seen in a run is historical information, not a deletion.</p>
+      {comparison.map(provider => {
+        if (!provider.comparable) return <p key={provider.providerId}><strong>{provider.providerId}:</strong> comparison unavailable — {provider.reason === 'partial-results' ? 'this provider returned partial results.' : 'this provider stage did not complete successfully.'}</p>;
+        const count = (status: string) => provider.changes.filter(change => change.status === status).length;
+        return <div key={provider.providerId}>
+          <p><strong>{provider.providerId}:</strong> {provider.previousJobId ? `compared with run ${provider.previousJobId.slice(0, 8)}` : 'first complete run'} · {count('added')} added · {count('changed')} changed · {count('unchanged')} unchanged · {count('first-seen')} first seen{provider.notSeen.length ? ` · ${provider.notSeen.length} not seen` : ''}</p>
+          {provider.notSeen.length > 0 && <details>
+            <summary>Resources not seen in this complete run ({provider.notSeen.length})</summary>
+            <ul>{provider.notSeen.map(item => <li key={item.resourceId}>{item.name} · {item.kind} · <code>{item.nativeKey}</code></li>)}</ul>
+          </details>}
+        </div>;
+      })}
+    </section>}
     {onImport && bulkIds.length > 0 && <div>
       <p>{bulkIds.length} of {MAX_DISCOVERY_IMPORT} services selected for this batch.</p>
       <button type="button" disabled={bulkBusy} onClick={() => setBulkIds([])}>Clear selection</button>
@@ -76,6 +92,7 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests, o
             <button type="button" aria-pressed={selected === row.resource_id} onClick={() => setSelected(row.resource_id)}>
               {row.overrides?.displayName ?? row.name}{(row.detected.activeState || row.detected.state) ? ` · ${row.detected.activeState || row.detected.state}` : ''}
             </button>
+            {comparisonByResource.get(row.resource_id) && <small> · {comparisonByResource.get(row.resource_id)!.status}</small>}
           </li>)}</ul>
         </details>;
       })}
@@ -84,6 +101,8 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests, o
       <h4>{current.overrides?.displayName ?? current.name} (#{current.resource_id})</h4>
       <p>Detected name: <code>{current.name}</code>{current.name !== current.native_key && <> · Native ID: <code>{current.native_key}</code></>}</p>
       <p>Source: {current.provider_id} · Observed {new Date(current.observed_at).toLocaleString()}</p>
+      {comparisonByResource.get(current.resource_id) && <p>Compared with prior complete run: {comparisonByResource.get(current.resource_id)!.status}
+        {comparisonByResource.get(current.resource_id)!.changedFields.length ? ` · changed fields: ${comparisonByResource.get(current.resource_id)!.changedFields.join(', ')}` : ''}</p>}
       {!visible.includes(current) && <p>This resource is hidden by the current filter.</p>}
       <dl>{Object.entries(current.detected).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>
       {current.relationships && current.relationships.length > 0 && <>
@@ -332,10 +351,10 @@ export function SavedRuns({ version, initialJob = '', heading = 'Saved discovery
     async function load() {
       try {
         const detail = await discoveryRequest<Detail>(path, controller.signal);
-        const { inventory } = await discoveryRequest<{ inventory: Row[] }>(`${path}/inventory`, controller.signal);
+        const { inventory, comparison } = await discoveryRequest<{ inventory: Row[]; comparison?: ProviderComparison[] }>(`${path}/inventory`, controller.signal);
         if (controller.signal.aborted) return;
         setDetailError('');
-        setRun({ detail, rows: inventory });
+        setRun({ detail, rows: inventory, comparison });
         if (detail.job.state === 'queued' || detail.job.state === 'running') timer = setTimeout(() => void load(), 1500);
       } catch (err) {
         if (!controller.signal.aborted) setDetailError(`Could not open saved run: ${err instanceof Error ? err.message : 'Request failed'}`);
