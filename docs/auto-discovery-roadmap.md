@@ -186,3 +186,11 @@ Phase 4 progress: resources support explicit HTTP(S) URL overrides and a browser
 Phase 5 started: confirmed single-service import uses the existing catalog identity and persists new-entry provenance. Bulk selection now supports bounded, per-job batches with read-only preflight, explicit confirmation, per-item outcomes, and preflight before retrying failed entries.
 
 Phase 6 started: optional Docker listing captures bounded container identity, image, state, and port metadata from operator-approved SSH targets. Richer Docker metadata and the network/process/HTTP providers remain pending.
+
+Phase 6 progress: optional local interface and listener inventory is available for separately approved targets. Live host validation and the process/HTTP providers remain pending.
+
+Phase 6 progress: opt-in process groups record bounded task-name counts without collecting arguments, environments, or PIDs. HTTP identification and cross-provider reconciliation remain pending.
+
+Phase 6 progress: opt-in HTTP identification records bounded, low-confidence server-header hints for saved operator-approved endpoints only. Cross-provider relationship reconciliation and live validation remain pending.
+
+Phase 6 progress: stored, same-target source associations connect HTTP observations to the resources that explicitly supplied their URL. Ambiguous sources remain separate; inferred container/process/listener matches remain pending.

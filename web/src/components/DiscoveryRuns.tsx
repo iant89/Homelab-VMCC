@@ -44,7 +44,8 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests }:
     `${row.native_key} ${row.overrides?.displayName ?? ''} ${row.kind} ${row.provider_id} ${Object.values(row.detected).join(' ')}`.toLowerCase().includes(needle));
   const current = rows.find(row => row.resource_id === selected);
   const endpoint = discoveryBrowserUrl(current?.overrides?.endpointUrl ?? '');
-  const labels: Record<string, string> = { platform: 'Platform', 'systemd-service': 'Systemd services', 'docker-container': 'Docker containers' };
+  const labels: Record<string, string> = { platform: 'Platform', 'systemd-service': 'Systemd services', 'docker-container': 'Docker containers',
+    'network-interface': 'Network interfaces', 'network-listener': 'Local listeners', 'process-group': 'Process groups', 'http-endpoint': 'HTTP endpoint observations' };
   return <details><summary>{rows.length} inventory observations</summary>
     <div className="ssh-validation-controls">
       <label>Search inventory <input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
@@ -89,6 +90,18 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests }:
       {current.managedServiceId && !onEdit && <Link to={`/services/${encodeURIComponent(current.managedServiceId)}`}>Open managed service</Link>}
       {onEdit && current.kind === 'systemd-service' && current.provider_id === 'systemd' &&
         <ImportResource key={`${jobId}:${current.resource_id}`} jobId={jobId} row={current} onImported={onImport} />}
+      {current.kind === 'http-endpoint' && <>
+        <p>Server headers are hints about the responding server, not proof of application identity.</p>
+        {current.endpointSources && current.endpointSources.length > 0 && <>
+          <h5>Resources that supplied this URL</h5>
+          <p>These associations reflect the saved URL at discovery time. They do not identify which resource served the response.</p>
+          <ul>{current.endpointSources.map(source => <li key={source.resourceId}>
+            {rows.some(row => row.resource_id === source.resourceId)
+              ? <button type="button" onClick={() => setSelected(source.resourceId)}>{source.nativeKey} (#{source.resourceId})</button>
+              : <><code>{source.nativeKey}</code> (#{source.resourceId}, {labels[source.kind] ?? source.kind})</>}
+          </li>)}</ul>
+        </>}
+      </>}
       {onEdit && <OverrideEditor key={current.resource_id} row={current} jobId={jobId} onEdit={onEdit} />}
     </section>}
   </details>;
