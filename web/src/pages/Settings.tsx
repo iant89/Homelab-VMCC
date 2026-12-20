@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button, Card, IconButton, Input, NumberInput, Page, Select, THEMES } from '@enterprise-ui/react';
-import type { AppSettings, UrlTemplate } from '../../../shared/types';
+import { AlertDialog, Button, Card, Icon, IconButton, Input, NumberInput, Page, Select, THEMES } from '@enterprise-ui/react';
+import type { AppSettings, CredentialSummary, UrlTemplate } from '../../../shared/types';
 import { api } from '../api';
 import { ErrorBox, Loading } from '../components/ui';
 import { usePrefs } from '../prefs';
@@ -14,7 +14,11 @@ export function SettingsPage() {
   const [s, setS] = useState<AppSettings>();
   const [err, setErr] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [credentials, setCredentials] = useState<CredentialSummary[]>([]);
+  const [credentialError, setCredentialError] = useState('');
+  const [removingCredential, setRemovingCredential] = useState<CredentialSummary>();
   useEffect(() => { api.settings.get().then(setS, (e) => setErr((e as Error).message)); }, []);
+  useEffect(() => { api.credentials.list().then(setCredentials, (e) => setCredentialError((e as Error).message)); }, []);
   if (!s) return <Page title="Settings">{err ? <ErrorBox>{err}</ErrorBox> : <Loading />}</Page>;
 
   const upd = (id: string, patch: Partial<UrlTemplate> | { config: Partial<UrlTemplate['config']> }) =>
@@ -32,6 +36,21 @@ export function SettingsPage() {
     <Page title="Settings" actions={<Button onClick={save} loading={saving}>Save settings</Button>}>
       {err && <ErrorBox>{err}</ErrorBox>}
       <div className="form-stack">
+        <Card title={<span className="card-heading"><Icon name="locked" /> SSH credential vault</span>} subtitle="Encrypted at rest · shared across VMs">
+          <p className="muted">Reusable SSH access profiles. Secrets are encrypted on the server and never returned to the browser. Add credentials from the VM form, then select them on any host that uses the same account.</p>
+          {credentialError && <ErrorBox>{credentialError}</ErrorBox>}
+          <div className="vault-list">
+            {credentials.map(credential => {
+              const assigned = vms.filter(vm => vm.credentialId === credential.id);
+              return <div className="vault-row" key={credential.id}>
+                <div className="vault-icon"><Icon name="key" /></div>
+                <div className="vault-row-info"><strong>{credential.name}</strong><span>{credential.username} · {credential.authMethod === 'key' ? 'Private key' : credential.authMethod === 'password' ? 'Password' : 'SSH agent'} · {assigned.length} VM{assigned.length === 1 ? '' : 's'}</span></div>
+                <Button size="sm" variant="tertiary" icon="delete" disabled={assigned.length > 0} onClick={() => setRemovingCredential(credential)}>Remove</Button>
+              </div>;
+            })}
+            {!credentialError && credentials.length === 0 && <p className="muted">No saved SSH credentials yet. Create one while adding or editing a VM.</p>}
+          </div>
+        </Card>
         <Card title="Appearance" subtitle="Stored in this browser">
           <div className="grid2">
             <Select label="Theme" value={prefs.theme} onChange={(v) => v && prefs.setTheme(v as typeof prefs.theme)} options={[{ value: 'system', label: 'Follow system' }, ...THEMES.map((t) => ({ value: t.name, label: t.label }))]} />
@@ -60,6 +79,12 @@ export function SettingsPage() {
           <Button variant="secondary" icon="add" onClick={() => setS({ ...s, urlTemplates: [...s.urlTemplates, { id: crypto.randomUUID(), serviceKey: '', config: { protocol: 'http' } }] })}>Add template</Button>
         </Card>
       </div>
+      <AlertDialog open={!!removingCredential} title={`Remove ${removingCredential?.name ?? 'credential'}?`} confirmLabel="Remove" tone="error" onCancel={() => setRemovingCredential(undefined)} onConfirm={async () => {
+        if (!removingCredential) return;
+        try { await api.credentials.remove(removingCredential.id); setCredentials(current => current.filter(credential => credential.id !== removingCredential.id)); toast.show('success', 'Credential removed'); }
+        catch (error) { setCredentialError((error as Error).message); }
+        finally { setRemovingCredential(undefined); }
+      }}>This permanently deletes the encrypted SSH credential. Assigned credentials must be unlinked from their VMs first.</AlertDialog>
     </Page>
   );
 }

@@ -1,5 +1,5 @@
 import type {
-  AppSettings, LifecycleOp, LifecycleResult, LogsResponse, ManagedService, PingResult, ServiceConfigUpdate,
+  AppSettings, CredentialInput, CredentialSummary, LifecycleOp, LifecycleResult, LogsResponse, ManagedService, PingResult, ServiceConfigUpdate,
   ServiceDependencies, ServiceMetrics, ServiceSummary, Snapshot, TestConnectionResult, VmInput, VmStatus, VmSummary,
 } from '../../shared/types';
 import type { ProxmoxConnection, ProxmoxConnectionInput, ProxmoxGuest, ProxmoxGuestIpResult } from '../../shared/proxmox';
@@ -40,6 +40,11 @@ export const api = {
     discover: (vmId?: string) => req<{ services: ManagedService[]; summary: ServiceSummary }>('POST', '/services/discover', vmId ? { vmId } : {}),
     refreshAll: () => req<{ services: ManagedService[]; summary: ServiceSummary }>('POST', '/services/refresh-all'),
     logStreamUrl: (id: string, lines: number) => `/api/services/${sid(id)}/logs/stream?lines=${lines}`,
+  },
+  credentials: {
+    list: () => req<CredentialSummary[]>('GET', '/credentials'),
+    create: (credential: CredentialInput) => req<CredentialSummary>('POST', '/credentials', credential),
+    remove: (id: string) => req<void>('DELETE', `/credentials/${sid(id)}`),
   },
   vms: {
     list: () => req<VmSummary[]>('GET', '/vms'),

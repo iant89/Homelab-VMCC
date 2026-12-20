@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
-import type { VmConfig, VmInput, VmStatus } from '../../shared/types.js';
+import type { CredentialInput, CredentialSummary, VmConfig, VmInput, VmStatus } from '../../shared/types.js';
+import { credentialVault } from './credentials.js';
 import { MockTransport } from './mock.js';
 import { SshTransport } from './ssh.js';
 import { JsonStore } from './store.js';
@@ -25,6 +26,54 @@ export class VmManager extends EventEmitter {
       this.store.data.vms = demoVms();
       this.store.flush();
     }
+    this.migrateCredentials();
+  }
+
+  private migrateCredentials() {
+    let changed = false;
+    for (const vm of this.store.data.vms) {
+      if (vm.mock) continue;
+      if (vm.credentialId) {
+        const credential = credentialVault.get(vm.credentialId);
+        if (!credential) throw new Error(`VM "${vm.name}" references a missing SSH credential (${vm.credentialId})`);
+        this.applyCredential(vm, credential);
+        changed = true;
+      } else {
+        const { password, passphrase } = vm;
+        const credential = credentialVault.create({
+          name: `${vm.name} SSH`, username: vm.username, authMethod: vm.authMethod ?? 'key',
+          privateKeyPath: vm.privateKeyPath, password, passphrase,
+        });
+        vm.credentialId = credential.id;
+        delete vm.password;
+        delete vm.passphrase;
+        changed = true;
+      }
+    }
+    if (changed) this.store.flush();
+  }
+
+  private applyCredential(vm: VmConfig, credential: CredentialInput & { id: string }) {
+    vm.credentialId = credential.id;
+    vm.username = credential.username;
+    vm.authMethod = credential.authMethod;
+    vm.privateKeyPath = credential.privateKeyPath;
+    delete vm.password;
+    delete vm.passphrase;
+  }
+
+  listCredentials(): CredentialSummary[] { return credentialVault.list(); }
+
+  createCredential(input: CredentialInput): CredentialSummary { return credentialVault.create(input); }
+
+  removeCredential(id: string): boolean {
+    if (this.store.data.vms.some(vm => vm.credentialId === id)) throw new Error('This credential is assigned to one or more VMs. Assign a different credential first.');
+    return credentialVault.remove(id);
+  }
+
+  credentialFlags(vm: VmConfig): { hasPassword: boolean; hasPassphrase: boolean } {
+    const credential = vm.credentialId ? credentialVault.get(vm.credentialId) : undefined;
+    return { hasPassword: !!(credential?.password ?? vm.password), hasPassphrase: !!(credential?.passphrase ?? vm.passphrase) };
   }
 
   list(): VmConfig[] {
@@ -50,7 +99,19 @@ export class VmManager extends EventEmitter {
     const id = (input.id ?? input.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')).slice(0, 63);
     if (!VM_ID_RE.test(id)) throw new Error('Invalid VM id (use lowercase letters, digits, - and _)');
     if (this.get(id)) throw new Error(`A VM with id "${id}" already exists`);
-    const vm: VmConfig = { port: 22, authMethod: 'key', useSudo: false, ...input, id };
+
+    const { password, passphrase, credentialId, ...values } = input;
+    let credential = credentialId ? credentialVault.get(credentialId) : undefined;
+    if (credentialId && !credential) throw new Error('Selected SSH credential was not found');
+    if (!input.mock && !credential) {
+      const created = credentialVault.create({
+        name: `${input.name} SSH`, username: input.username, authMethod: input.authMethod ?? 'key',
+        privateKeyPath: input.privateKeyPath, password, passphrase,
+      });
+      credential = credentialVault.get(created.id);
+    }
+    const vm: VmConfig = { port: 22, authMethod: 'key', useSudo: false, ...values, id };
+    if (credential) this.applyCredential(vm, credential);
     this.store.data.vms.push(vm);
     this.store.flush();
     this.emit('changed');
@@ -60,8 +121,23 @@ export class VmManager extends EventEmitter {
   update(id: string, patch: Partial<VmInput>): VmConfig {
     const vm = this.get(id);
     if (!vm) throw new Error('VM not found');
-    const { id: _ignore, ...rest } = patch;
-    for (const k of ['password', 'passphrase'] as const) if (rest[k] === '') delete rest[k]; // empty = keep existing
+    const { id: _ignore, credentialId, password, passphrase, username, authMethod, privateKeyPath, ...rest } = patch;
+    if (credentialId) {
+      const credential = credentialVault.get(credentialId);
+      if (!credential) throw new Error('Selected SSH credential was not found');
+      this.applyCredential(vm, credential);
+    } else if (username !== undefined || authMethod !== undefined || privateKeyPath !== undefined || password !== undefined || passphrase !== undefined) {
+      const previous = vm.credentialId ? credentialVault.get(vm.credentialId) : undefined;
+      const credential = credentialVault.create({
+        name: `${vm.name} SSH`, username: username ?? previous?.username ?? vm.username,
+        authMethod: authMethod ?? previous?.authMethod ?? vm.authMethod,
+        privateKeyPath: privateKeyPath ?? previous?.privateKeyPath ?? vm.privateKeyPath,
+        password: password ?? previous?.password,
+        passphrase: passphrase ?? previous?.passphrase,
+      });
+      const stored = credentialVault.get(credential.id)!;
+      this.applyCredential(vm, stored);
+    }
     Object.assign(vm, rest);
     this.dropTransport(id);
     this.store.flush();
@@ -84,7 +160,13 @@ export class VmManager extends EventEmitter {
   transport(vm: VmConfig): Transport {
     let t = this.transports.get(vm.id);
     if (!t) {
-      t = vm.mock ? new MockTransport(vm) : new SshTransport(vm);
+      const credential = vm.credentialId ? credentialVault.get(vm.credentialId) : undefined;
+      if (vm.credentialId && !credential) throw new Error('The VM SSH credential is missing from the credential vault');
+      const runtimeVm: VmConfig = credential ? {
+        ...vm, username: credential.username, authMethod: credential.authMethod,
+        privateKeyPath: credential.privateKeyPath, password: credential.password, passphrase: credential.passphrase,
+      } : vm;
+      t = vm.mock ? new MockTransport(vm) : new SshTransport(runtimeVm);
       this.transports.set(vm.id, t);
     }
     return t;
