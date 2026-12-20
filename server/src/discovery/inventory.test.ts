@@ -28,6 +28,7 @@ test('repeat runs reconcile identities but preserve historical detections and ta
   await jobs.drain();
   const firstRow = inventory.forJob(first)[0];
   assert.equal(jobs.setResourceOverrides(first, firstRow.resource_id, { displayName: 'Example workload', notes: 'Reviewed', endpointUrl: 'http://example.test:8080/' }), true);
+  assert.equal(jobs.setResourceIgnored(first, firstRow.resource_id, true), true);
   state = 'failed';
   const second = jobs.create('alpha', ['systemd']);
   const other = jobs.create('beta', ['systemd']);
@@ -39,7 +40,12 @@ test('repeat runs reconcile identities but preserve historical detections and ta
   assert.deepEqual(original.detected, unit('active').detected);
   assert.deepEqual(latest.detected, unit('failed').detected);
   assert.deepEqual(latest.overrides, { displayName: 'Example workload', notes: 'Reviewed', endpointUrl: 'http://example.test:8080/' });
+  assert.equal(latest.ignored, true, 'ignore state must follow a stable resource identity into later observations');
   assert.equal(inventory.forJob(other)[0].overrides.displayName, null);
+  assert.equal(inventory.forJob(other)[0].ignored, false, 'ignore state must remain target-scoped');
+  assert.equal(jobs.setResourceIgnored(other, latest.resource_id, false), false);
+  assert.equal(jobs.setResourceIgnored(second, latest.resource_id, false), true);
+  assert.equal(inventory.forJob(first)[0].ignored, false, 'unignore must update the resource across historical runs');
   assert.equal(jobs.setResourceOverrides(other, latest.resource_id, { displayName: 'Wrong target', notes: null }), false);
   assert.equal(db.prepare('SELECT count(*) AS total FROM resources').get()?.total, 2);
 });

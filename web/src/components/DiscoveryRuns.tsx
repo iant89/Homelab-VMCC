@@ -15,8 +15,9 @@ const warningCodes: Record<string, string> = {
 
 type ImportHandler = (rows: ImportResult[]) => void;
 type EditHandler = (resourceId: number, overrides: ResourceOverrides) => void;
+type ReviewHandler = (resourceId: number, ignored: boolean) => void;
 
-export function RunResult({ run: { detail, rows, comparison }, title, onEdit, onImport, endpointTests, onGuestDiscovery }: { run: Run; title: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
+export function RunResult({ run: { detail, rows, comparison }, title, onEdit, onReview, onImport, endpointTests, onGuestDiscovery }: { run: Run; title: string; onEdit?: EditHandler; onReview?: ReviewHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
   const warnings = (detail.events ?? []).filter(event => warningCodes[event.code]);
   const completed = detail.stages.filter(stage => ['succeeded', 'failed', 'skipped', 'cancelled'].includes(stage.state)).length;
   return <section>
@@ -26,12 +27,13 @@ export function RunResult({ run: { detail, rows, comparison }, title, onEdit, on
     <p>{completed} of {detail.stages.length} stages finished</p>
     <ul>{detail.stages.map(stage => <li key={stage.provider_id}>{stage.provider_id}: {stage.state} ({stage.attempts} attempts)</li>)}</ul>
     {warnings.length > 0 && <ul aria-label="Job warnings">{warnings.map(event => <li key={event.id}>{warningCodes[event.code]}</li>)}</ul>}
-    {rows && <InventoryTree rows={rows} comparison={comparison ?? []} target={detail.job.target_id} jobId={detail.job.id} onEdit={onEdit} onImport={onImport} endpointTests={endpointTests} onGuestDiscovery={onGuestDiscovery} />}
+    {rows && <InventoryTree rows={rows} comparison={comparison ?? []} target={detail.job.target_id} jobId={detail.job.id} onEdit={onEdit} onReview={onReview} onImport={onImport} endpointTests={endpointTests} onGuestDiscovery={onGuestDiscovery} />}
   </section>;
 }
 
-function InventoryTree({ rows, comparison, target, jobId, onEdit, onImport, endpointTests, onGuestDiscovery }: { rows: Row[]; comparison: ProviderComparison[]; target: string; jobId: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
+function InventoryTree({ rows, comparison, target, jobId, onEdit, onReview, onImport, endpointTests, onGuestDiscovery }: { rows: Row[]; comparison: ProviderComparison[]; target: string; jobId: string; onEdit?: EditHandler; onReview?: ReviewHandler; onImport?: ImportHandler; endpointTests?: boolean; onGuestDiscovery?: (jobId: string) => void }) {
   const [query, setQuery] = useState('');
+  const [hideIgnored, setHideIgnored] = useState(false);
   const [kind, setKind] = useState('');
   const [selected, setSelected] = useState<number>();
   const [bulkIds, setBulkIds] = useState<number[]>([]);
@@ -41,7 +43,7 @@ function InventoryTree({ rows, comparison, target, jobId, onEdit, onImport, endp
   }
   const needle = query.trim().toLowerCase();
   const kinds = [...new Set(rows.map(row => row.kind))];
-  const visible = rows.filter(row => (!kind || row.kind === kind) &&
+  const visible = rows.filter(row => (!kind || row.kind === kind) && (!hideIgnored || !row.ignored) &&
     `${row.native_key} ${row.overrides?.displayName ?? ''} ${row.kind} ${row.provider_id} ${Object.values(row.detected).join(' ')}`.toLowerCase().includes(needle));
   const current = rows.find(row => row.resource_id === selected);
   const comparisonByResource = new Map(comparison.flatMap(provider => provider.changes.map(change => [change.resourceId, change] as const)));
@@ -56,6 +58,7 @@ function InventoryTree({ rows, comparison, target, jobId, onEdit, onImport, endp
         <option value="">All types</option>
         {kinds.map(type => <option key={type} value={type}>{labels[type] ?? type}</option>)}
       </select></label>
+      <label><input type="checkbox" checked={hideIgnored} onChange={event => setHideIgnored(event.target.checked)} /> Hide ignored resources</label>
     </div>
     <p>{visible.length} of {rows.length} observations</p>
     {comparison.length > 0 && <section aria-label="Historical comparison" className="discovery-comparison">
@@ -82,19 +85,10 @@ function InventoryTree({ rows, comparison, target, jobId, onEdit, onImport, endp
       {kinds.map(type => {
         const group = visible.filter(row => row.kind === type);
         if (!group.length) return null;
-        return <details key={type} open={type === 'platform' || Boolean(needle || kind)} className="discovery-resource-group">
-          <summary>{labels[type] ?? type} ({group.length})</summary>
-          <ul>{group.map(row => <li key={row.resource_id}>
-            {onImport && row.kind === 'systemd-service' && row.provider_id === 'systemd' && <input type="checkbox"
-              aria-label={`Select ${row.native_key} for import`} checked={bulkIds.includes(row.resource_id)}
-              disabled={bulkBusy || (!bulkIds.includes(row.resource_id) && bulkIds.length >= MAX_DISCOVERY_IMPORT)}
-              onChange={event => selectForImport(row.resource_id, event.target.checked)} />}
-            <button type="button" aria-pressed={selected === row.resource_id} onClick={() => setSelected(row.resource_id)}>
-              {row.overrides?.displayName ?? row.name}{(row.detected.activeState || row.detected.state) ? ` · ${row.detected.activeState || row.detected.state}` : ''}
-            </button>
-            {comparisonByResource.get(row.resource_id) && <small> · {comparisonByResource.get(row.resource_id)!.status}</small>}
-          </li>)}</ul>
-        </details>;
+        return <InventoryGroup key={type} label={labels[type] ?? type} rows={group}
+          initiallyOpen={type === 'platform'} expandAll={Boolean(needle || kind)} selected={selected}
+          onSelect={setSelected} onSelectForImport={onImport ? selectForImport : undefined}
+          bulkIds={bulkIds} bulkBusy={bulkBusy} comparisonByResource={comparisonByResource} />;
       })}
     </details>}
     {current && <section className="discovery-resource-detail" aria-label="Selected resource">
@@ -103,6 +97,7 @@ function InventoryTree({ rows, comparison, target, jobId, onEdit, onImport, endp
       <p>Source: {current.provider_id} · Observed {new Date(current.observed_at).toLocaleString()}</p>
       {comparisonByResource.get(current.resource_id) && <p>Compared with prior complete run: {comparisonByResource.get(current.resource_id)!.status}
         {comparisonByResource.get(current.resource_id)!.changedFields.length ? ` · changed fields: ${comparisonByResource.get(current.resource_id)!.changedFields.join(', ')}` : ''}</p>}
+      {current.ignored && <p>This resource is ignored for review only. Collection and historical comparisons continue; no inventory or managed service is deleted.</p>}
       {!visible.includes(current) && <p>This resource is hidden by the current filter.</p>}
       <dl>{Object.entries(current.detected).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>
       {current.relationships && current.relationships.length > 0 && <>
@@ -122,6 +117,7 @@ function InventoryTree({ rows, comparison, target, jobId, onEdit, onImport, endp
         })}</ul>
       </>}
       {current.kind === 'proxmox-guest' && <GuestOsDiscovery row={current} parentJobId={jobId} onOpenJob={onGuestDiscovery} />}
+      {onReview && <IgnoreResource row={current} jobId={jobId} onReview={onReview} />}
       {current.overrides?.notes && <p className="discovery-review-notes"><strong>Review notes:</strong> {current.overrides.notes}</p>}
       {endpoint && <p><a href={endpoint} target="_blank" rel="noopener noreferrer">Open configured URL (new tab)</a></p>}
       {endpoint && endpointTests && <EndpointTest key={`${current.resource_id}:${endpoint}`} jobId={jobId} resourceId={current.resource_id} />}
@@ -142,6 +138,45 @@ function InventoryTree({ rows, comparison, target, jobId, onEdit, onImport, endp
       </>}
       {onEdit && <OverrideEditor key={current.resource_id} row={current} jobId={jobId} onEdit={onEdit} />}
     </section>}
+  </details>;
+}
+
+function InventoryGroup({ label, rows, initiallyOpen, expandAll, selected, onSelect, onSelectForImport, bulkIds, bulkBusy, comparisonByResource }: {
+  label: string;
+  rows: Row[];
+  initiallyOpen: boolean;
+  expandAll: boolean;
+  selected?: number;
+  onSelect: (resourceId: number) => void;
+  onSelectForImport?: (resourceId: number, checked: boolean) => void;
+  bulkIds: number[];
+  bulkBusy: boolean;
+  comparisonByResource: Map<number, ProviderComparison['changes'][number]>;
+}) {
+  const [opened, setOpened] = useState(initiallyOpen);
+  const [visibleCount, setVisibleCount] = useState(100);
+  const rowSignature = `${rows.length}:${rows[0]?.resource_id ?? ''}:${rows.at(-1)?.resource_id ?? ''}`;
+  useEffect(() => { if (expandAll) setOpened(true); }, [expandAll]);
+  useEffect(() => { setVisibleCount(100); }, [rowSignature]);
+  return <details open={opened} onToggle={event => setOpened(event.currentTarget.open)} className="discovery-resource-group">
+    <summary>{label} ({rows.length})</summary>
+    {opened && <>
+      {rows.length > 100 && <p>Showing {Math.min(visibleCount, rows.length)} of {rows.length} resources.</p>}
+      <ul>{rows.slice(0, visibleCount).map(row => <li key={row.resource_id}>
+      {onSelectForImport && row.kind === 'systemd-service' && row.provider_id === 'systemd' && <input type="checkbox"
+        aria-label={`Select ${row.native_key} for import`} checked={bulkIds.includes(row.resource_id)}
+        disabled={bulkBusy || (!bulkIds.includes(row.resource_id) && bulkIds.length >= MAX_DISCOVERY_IMPORT)}
+        onChange={event => onSelectForImport(row.resource_id, event.target.checked)} />}
+      <button type="button" aria-pressed={selected === row.resource_id} onClick={() => onSelect(row.resource_id)}>
+        {row.overrides?.displayName ?? row.name}{(row.detected.activeState || row.detected.state) ? ` · ${row.detected.activeState || row.detected.state}` : ''}
+      </button>
+      {comparisonByResource.get(row.resource_id) && <small> · {comparisonByResource.get(row.resource_id)!.status}</small>}
+      {row.ignored && <small> · ignored</small>}
+    </li>)}</ul>
+      {visibleCount < rows.length && <button type="button" onClick={() => setVisibleCount(count => Math.min(count + 100, rows.length))}>
+        Show next {Math.min(100, rows.length - visibleCount)} resources
+      </button>}
+    </>}
   </details>;
 }
 
@@ -181,6 +216,32 @@ function GuestOsDiscovery({ row, parentJobId, onOpenJob }: { row: Row; parentJob
     </>}
     {error && <p role="alert">{error}</p>}
   </section>;
+}
+
+function IgnoreResource({ jobId, row, onReview }: { jobId: string; row: Row; onReview: ReviewHandler }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function setIgnored(ignored: boolean) {
+    if (busy || ignored === row.ignored) return;
+    setBusy(true);
+    setError('');
+    try {
+      await discoveryRequest<{ ignored: boolean }>(
+        `/jobs/${encodeURIComponent(jobId)}/inventory/${row.resource_id}/review-state`, AbortSignal.timeout(10_000), { ignored },
+      );
+      onReview(row.resource_id, ignored);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update review state.');
+    } finally { setBusy(false); }
+  }
+  return <div>
+    <h5>Review state</h5>
+    <p>Ignoring only changes review filtering. The provider continues collecting this resource; inventory and imported services are never deleted.</p>
+    <button type="button" disabled={busy} onClick={() => void setIgnored(!row.ignored)}>
+      {busy ? 'Saving…' : row.ignored ? 'Unignore resource' : 'Ignore resource'}
+    </button>
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }
 
 function ImportResource({ jobId, row, onImported }: { jobId: string; row: Row; onImported?: ImportHandler }) {
@@ -397,7 +458,11 @@ export function SavedRuns({ version, initialJob = '', heading = 'Saved discovery
       {controls && <JobControls job={run.detail.job} onUpdate={() => setMutation(count => count + 1)} />}
       <RunResult run={run} title={`Job for ${run.detail.job.target_id}`} endpointTests={endpointTests}
         onGuestDiscovery={childJobId => { setOffset(0); setMutation(count => count + 1); setSelected(childJobId); }}
-        onImport={onImport} onEdit={editable ? (id, overrides) => {
+        onImport={onImport} onReview={editable ? (id, ignored) => {
+          setRun(previous => previous?.detail.job.id === selected ? {
+            ...previous, rows: previous.rows?.map(row => row.resource_id === id ? { ...row, ignored, ignoredAt: ignored ? Date.now() : null } : row),
+          } : previous);
+        } : undefined} onEdit={editable ? (id, overrides) => {
           setRun(previous => previous?.detail.job.id === selected ? {
             ...previous, rows: previous.rows?.map(row => row.resource_id === id ? { ...row, overrides } : row),
           } : previous);

@@ -171,6 +171,12 @@ test('REST submission persists before waking the worker; reads do not drive prog
     notSeen: [],
   }]);
   const id = before.inventory[0].resource_id;
+  const reviewPath = `${detail}/inventory/${id}/review-state`;
+  assert.equal((await post(reviewPath, { ignored: 'yes' })).status, 400);
+  assert.deepEqual(await (await post(reviewPath, { ignored: true })).json(), { ignored: true });
+  assert.equal((await (await fetch(`${base}${detail}/inventory`)).json()).inventory[0].ignored, true);
+  assert.deepEqual(await (await post(reviewPath, { ignored: false })).json(), { ignored: false });
+  assert.equal((await (await fetch(`${base}${detail}/inventory`)).json()).inventory[0].ignored, false);
   const serviceId = before.inventory.find((row: { kind: string }) => row.kind === 'systemd-service').resource_id;
   const importPath = `${detail}/inventory/${serviceId}/import`;
   assert.equal((await post(importPath, {})).status, 400);
