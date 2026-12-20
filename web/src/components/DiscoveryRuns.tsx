@@ -1,0 +1,317 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { MAX_DISCOVERY_IMPORT, type ImportResult } from '../../../shared/discovery-import';
+import { DiscoveryBulkImport } from './DiscoveryBulkImport';
+import { discoveryBrowserUrl } from '../../../shared/discovery-url';
+import { discoveryRequest, type Detail, type ResourceOverrides, type Row, type Run, type SavedJob } from '../discovery-api';
+
+const warningCodes: Record<string, string> = {
+  stage_failed: 'A provider stage failed.',
+  stage_interrupted: 'A stage was interrupted and could not be retried.',
+  stage_requeued: 'An interrupted stage was queued for retry.',
+  provider_unavailable: 'A requested provider is no longer available.',
+};
+
+type ImportHandler = (rows: ImportResult[]) => void;
+type EditHandler = (resourceId: number, overrides: ResourceOverrides) => void;
+
+export function RunResult({ run: { detail, rows }, title, onEdit, onImport, endpointTests }: { run: Run; title: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean }) {
+  const warnings = (detail.events ?? []).filter(event => warningCodes[event.code]);
+  const completed = detail.stages.filter(stage => ['succeeded', 'failed', 'skipped', 'cancelled'].includes(stage.state)).length;
+  return <section>
+    <h3>{title}: {detail.job.state}</h3>
+    <p>Job ID: <code>{detail.job.id}</code></p>
+    <p>Started or queued: {new Date(detail.job.created_at).toLocaleString()} · Last updated: {new Date(detail.job.updated_at).toLocaleString()}</p>
+    <p>{completed} of {detail.stages.length} stages finished</p>
+    <ul>{detail.stages.map(stage => <li key={stage.provider_id}>{stage.provider_id}: {stage.state} ({stage.attempts} attempts)</li>)}</ul>
+    {warnings.length > 0 && <ul aria-label="Job warnings">{warnings.map(event => <li key={event.id}>{warningCodes[event.code]}</li>)}</ul>}
+    {rows && <InventoryTree rows={rows} target={detail.job.target_id} jobId={detail.job.id} onEdit={onEdit} onImport={onImport} endpointTests={endpointTests} />}
+  </section>;
+}
+
+function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests }: { rows: Row[]; target: string; jobId: string; onEdit?: EditHandler; onImport?: ImportHandler; endpointTests?: boolean }) {
+  const [query, setQuery] = useState('');
+  const [kind, setKind] = useState('');
+  const [selected, setSelected] = useState<number>();
+  const [bulkIds, setBulkIds] = useState<number[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  function selectForImport(id: number, checked: boolean) {
+    setBulkIds(ids => checked ? ids.length < MAX_DISCOVERY_IMPORT ? [...ids, id] : ids : ids.filter(value => value !== id));
+  }
+  const needle = query.trim().toLowerCase();
+  const kinds = [...new Set(rows.map(row => row.kind))];
+  const visible = rows.filter(row => (!kind || row.kind === kind) &&
+    `${row.native_key} ${row.overrides?.displayName ?? ''} ${row.kind} ${row.provider_id} ${Object.values(row.detected).join(' ')}`.toLowerCase().includes(needle));
+  const current = rows.find(row => row.resource_id === selected);
+  const endpoint = discoveryBrowserUrl(current?.overrides?.endpointUrl ?? '');
+  const labels: Record<string, string> = { platform: 'Platform', 'systemd-service': 'Systemd services', 'docker-container': 'Docker containers' };
+  return <details><summary>{rows.length} inventory observations</summary>
+    <div className="ssh-validation-controls">
+      <label>Search inventory <input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
+      <label>Resource type <select value={kind} onChange={event => setKind(event.target.value)}>
+        <option value="">All types</option>
+        {kinds.map(type => <option key={type} value={type}>{labels[type] ?? type}</option>)}
+      </select></label>
+    </div>
+    <p>{visible.length} of {rows.length} observations</p>
+    {onImport && bulkIds.length > 0 && <div>
+      <p>{bulkIds.length} of {MAX_DISCOVERY_IMPORT} services selected for this batch.</p>
+      <button type="button" disabled={bulkBusy} onClick={() => setBulkIds([])}>Clear selection</button>
+      <DiscoveryBulkImport key={bulkIds.join(',')} jobId={jobId} resourceIds={bulkIds} onResults={onImport} onBusy={setBulkBusy} />
+    </div>}
+    {visible.length > 0 && <details open><summary>{target}</summary>
+      {kinds.map(type => {
+        const group = visible.filter(row => row.kind === type);
+        if (!group.length) return null;
+        return <details key={type} open={type === 'platform' || Boolean(needle || kind)} className="discovery-resource-group">
+          <summary>{labels[type] ?? type} ({group.length})</summary>
+          <ul>{group.map(row => <li key={row.resource_id}>
+            {onImport && row.kind === 'systemd-service' && row.provider_id === 'systemd' && <input type="checkbox"
+              aria-label={`Select ${row.native_key} for import`} checked={bulkIds.includes(row.resource_id)}
+              disabled={bulkBusy || (!bulkIds.includes(row.resource_id) && bulkIds.length >= MAX_DISCOVERY_IMPORT)}
+              onChange={event => selectForImport(row.resource_id, event.target.checked)} />}
+            <button type="button" aria-pressed={selected === row.resource_id} onClick={() => setSelected(row.resource_id)}>
+              {row.overrides?.displayName ?? row.name}{(row.detected.activeState || row.detected.state) ? ` · ${row.detected.activeState || row.detected.state}` : ''}
+            </button>
+          </li>)}</ul>
+        </details>;
+      })}
+    </details>}
+    {current && <section className="discovery-resource-detail" aria-label="Selected resource">
+      <h4>{current.overrides?.displayName ?? current.name} (#{current.resource_id})</h4>
+      <p>Detected name: <code>{current.name}</code>{current.name !== current.native_key && <> · Native ID: <code>{current.native_key}</code></>}</p>
+      <p>Source: {current.provider_id} · Observed {new Date(current.observed_at).toLocaleString()}</p>
+      {!visible.includes(current) && <p>This resource is hidden by the current filter.</p>}
+      <dl>{Object.entries(current.detected).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>
+      {current.overrides?.notes && <p className="discovery-review-notes"><strong>Review notes:</strong> {current.overrides.notes}</p>}
+      {endpoint && <p><a href={endpoint} target="_blank" rel="noopener noreferrer">Open configured URL (new tab)</a></p>}
+      {endpoint && endpointTests && <EndpointTest key={`${current.resource_id}:${endpoint}`} jobId={jobId} resourceId={current.resource_id} />}
+      {current.managedServiceId && !onEdit && <Link to={`/services/${encodeURIComponent(current.managedServiceId)}`}>Open managed service</Link>}
+      {onEdit && current.kind === 'systemd-service' && current.provider_id === 'systemd' &&
+        <ImportResource key={`${jobId}:${current.resource_id}`} jobId={jobId} row={current} onImported={onImport} />}
+      {onEdit && <OverrideEditor key={current.resource_id} row={current} jobId={jobId} onEdit={onEdit} />}
+    </section>}
+  </details>;
+}
+
+function ImportResource({ jobId, row, onImported }: { jobId: string; row: Row; onImported?: ImportHandler }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<{ outcome: 'imported' | 'already_managed'; serviceId: string }>();
+  const serviceId = result?.serviceId ?? row.managedServiceId;
+  async function submit() {
+    setBusy(true);
+    setError('');
+    try {
+      const imported = await discoveryRequest<{ outcome: 'imported' | 'already_managed'; serviceId: string }>(
+        `/jobs/${encodeURIComponent(jobId)}/inventory/${row.resource_id}/import`, AbortSignal.timeout(10_000), { confirm: true },
+      );
+      setResult(imported);
+      onImported?.([{ resourceId: row.resource_id, name: row.native_key, ...imported }]);
+      setConfirming(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not import this resource.');
+    } finally { setBusy(false); }
+  }
+  if (serviceId) return <p role="status">{result?.outcome === 'imported' ? 'Imported. ' : 'Already managed. '}
+    <Link to={`/services/${encodeURIComponent(serviceId)}`}>Open managed service</Link></p>;
+  return <div>
+    {confirming ? <>
+      <p>Add <strong>{row.native_key}</strong> to the managed service catalog? This copies the saved display name and notes, but not the service URL. It does not run anything on the target.</p>
+      <div className="ssh-validation-controls">
+        <button type="button" disabled={busy} onClick={() => void submit()}>{busy ? 'Importing…' : 'Confirm import'}</button>
+        <button type="button" disabled={busy} onClick={() => { setConfirming(false); setError(''); }}>Back</button>
+      </div>
+    </> : <button type="button" onClick={() => setConfirming(true)}>Import service</button>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
+function EndpointTest({ jobId, resourceId }: { jobId: string; resourceId: number }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+  const [error, setError] = useState('');
+  async function test() {
+    setBusy(true);
+    setResult('');
+    setError('');
+    try {
+      const response = await discoveryRequest<{ outcome: string; statusCode?: number }>(
+        `/jobs/${encodeURIComponent(jobId)}/inventory/${resourceId}/test-endpoint`, AbortSignal.timeout(8000), {},
+      );
+      if (response.outcome === 'redirect') setResult(`HTTP ${response.statusCode}: redirect not followed.`);
+      else if (response.outcome === 'responded') setResult(`Endpoint responded to HEAD with HTTP ${response.statusCode}.`);
+      else if (response.outcome === 'timeout') setError('The endpoint did not respond before the test timed out.');
+      else setError('Could not connect to the endpoint or verify its TLS certificate.');
+    } catch (err) { setError(err instanceof Error ? err.message : 'Endpoint test failed.'); }
+    finally { setBusy(false); }
+  }
+  return <div>
+    <button type="button" disabled={busy} onClick={() => void test()}>{busy ? 'Testing…' : 'Test configured URL'}</button>
+    {result && <p role="status">{result}</p>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
+function OverrideEditor({ row, jobId, onEdit }: { row: Row; jobId: string; onEdit: EditHandler }) {
+  const [name, setName] = useState(row.overrides?.displayName ?? '');
+  const [notes, setNotes] = useState(row.overrides?.notes ?? '');
+  const [endpoint, setEndpoint] = useState(row.overrides?.endpointUrl ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const dirty = name !== (row.overrides?.displayName ?? '') || notes !== (row.overrides?.notes ?? '') || endpoint !== (row.overrides?.endpointUrl ?? '');
+
+  async function save() {
+    if (!dirty || busy) return;
+    if (endpoint.trim() && !discoveryBrowserUrl(endpoint)) {
+      setError('Enter an absolute HTTP or HTTPS URL without credentials and with a valid port.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setSaved(false);
+    try {
+      const result = await discoveryRequest<{ overrides: ResourceOverrides }>(
+        `/jobs/${encodeURIComponent(jobId)}/inventory/${row.resource_id}/overrides`,
+        AbortSignal.timeout(10_000), { displayName: name, notes, endpointUrl: endpoint },
+      );
+      setName(result.overrides.displayName ?? '');
+      setNotes(result.overrides.notes ?? '');
+      setEndpoint(result.overrides.endpointUrl ?? '');
+      onEdit(row.resource_id, result.overrides);
+      setSaved(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save inventory overrides.');
+    } finally { setBusy(false); }
+  }
+
+  return <form className="discovery-overrides" onSubmit={event => { event.preventDefault(); void save(); }}>
+    <h5>Inventory overrides</h5>
+    <p>Edits apply to this resource across discovery runs. Leave a field blank to clear its override.</p>
+    <label>Display name <input value={name} maxLength={100} disabled={busy} onChange={event => { setName(event.target.value); setSaved(false); }} /></label>
+    <label>Review notes <textarea value={notes} maxLength={2000} disabled={busy} onChange={event => { setNotes(event.target.value); setSaved(false); }} /></label>
+    <label>Service URL (optional) <input type="url" value={endpoint} maxLength={2048} disabled={busy}
+      placeholder="https://service.example/" onChange={event => { setEndpoint(event.target.value); setSaved(false); }} /></label>
+    <button type="submit" disabled={!dirty || busy}>{busy ? 'Saving…' : 'Save overrides'}</button>
+    {error && <p role="alert">{error}</p>}
+    {saved && <p role="status">Inventory overrides saved.</p>}
+  </form>;
+}
+
+function JobControls({ job, onUpdate }: { job: SavedJob; onUpdate: () => void }) {
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const live = ['queued', 'running', 'paused'].includes(job.state);
+  if (!live) return null;
+  async function command(action: 'pause' | 'resume' | 'cancel') {
+    setPending(true);
+    setNotice('');
+    try {
+      await discoveryRequest(`/jobs/${encodeURIComponent(job.id)}/control`, AbortSignal.timeout(10_000), { action });
+      onUpdate();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Could not update this job.');
+    } finally { setPending(false); }
+  }
+  return <div>
+    <div className="ssh-validation-controls" role="group" aria-label="Job controls">
+      {job.state !== 'paused' && <button type="button" disabled={pending || Boolean(job.requested_action)} onClick={() => void command('pause')}>Pause</button>}
+      {job.state === 'paused' && <button type="button" disabled={pending} onClick={() => void command('resume')}>Resume</button>}
+      <button type="button" disabled={pending || job.requested_action === 'cancel'} onClick={() => void command('cancel')}>Cancel job</button>
+    </div>
+    {job.requested_action && <p role="status">{job.requested_action === 'pause' ? 'Pause' : 'Cancellation'} requested. The current stage can finish first.</p>}
+    {notice && <p role="alert">{notice}</p>}
+  </div>;
+}
+
+const pageSize = 25;
+type JobPage = { jobs: SavedJob[]; nextOffset: number | null };
+
+export function SavedRuns({ version, initialJob = '', heading = 'Saved discovery runs', controls = false, endpointTests }: { version: number; initialJob?: string; heading?: string; controls?: boolean; endpointTests?: boolean }) {
+  const [offset, setOffset] = useState(0);
+  const [mutation, setMutation] = useState(0);
+  const [page, setPage] = useState<JobPage>();
+  const [selected, setSelected] = useState(initialJob);
+  useEffect(() => { if (initialJob) { setSelected(initialJob); setOffset(0); } }, [initialJob]);
+  const [run, setRun] = useState<Run>();
+  const [listError, setListError] = useState('');
+  const [detailError, setDetailError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setPage(undefined);
+    setListError('');
+    discoveryRequest<JobPage>(`/jobs?limit=${pageSize}&offset=${offset}`, controller.signal).then(result => {
+      if (!controller.signal.aborted) setPage(result);
+    }).catch(err => {
+      if (!controller.signal.aborted) setListError(`Could not load saved runs: ${err.message}`);
+    });
+    return () => controller.abort();
+  }, [offset, version, refresh, mutation]);
+
+  useEffect(() => {
+    setRun(undefined);
+    setDetailError('');
+    if (!selected) return;
+    const controller = new AbortController();
+    const path = `/jobs/${encodeURIComponent(selected)}`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function load() {
+      try {
+        const detail = await discoveryRequest<Detail>(path, controller.signal);
+        const { inventory } = await discoveryRequest<{ inventory: Row[] }>(`${path}/inventory`, controller.signal);
+        if (controller.signal.aborted) return;
+        setDetailError('');
+        setRun({ detail, rows: inventory });
+        if (detail.job.state === 'queued' || detail.job.state === 'running') timer = setTimeout(() => void load(), 1500);
+      } catch (err) {
+        if (!controller.signal.aborted) setDetailError(`Could not open saved run: ${err instanceof Error ? err.message : 'Request failed'}`);
+      }
+    }
+    void load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [selected, refresh, version, mutation]);
+
+  const editable = controls && run && ['succeeded', 'partial', 'failed', 'cancelled'].includes(run.detail.job.state);
+  const onImport: ImportHandler | undefined = editable ? results => {
+    const ids = new Map(results.filter(entry => entry.serviceId).map(entry => [entry.resourceId, entry.serviceId]));
+    setRun(previous => previous?.detail.job.id === selected ? {
+      ...previous, rows: previous.rows?.map(row => ids.has(row.resource_id) ? { ...row, managedServiceId: ids.get(row.resource_id) } : row),
+    } : previous);
+  } : undefined;
+
+  return <section className="ssh-validation-history" aria-labelledby="saved-runs-heading">
+    <h2 id="saved-runs-heading">{heading}</h2>
+    <p>Open a job to see its stages and inventory. This does not start a new scan.</p>
+    <div className="ssh-validation-controls">
+      <label htmlFor="ssh-saved-run">Saved run</label>
+      <select id="ssh-saved-run" value={page?.jobs.some(job => job.id === selected) ? selected : ''}
+        disabled={!page?.jobs.length} onChange={event => setSelected(event.target.value)}>
+        <option value="">{!page ? listError ? 'History unavailable' : 'Loading history…' : page.jobs.length ? 'Select a run' : 'No saved runs'}</option>
+        {page?.jobs.map(job => <option key={job.id} value={job.id}>
+          {new Date(job.created_at).toLocaleString()} — {job.target_id} — {job.state} ({job.id.slice(0, 8)})
+        </option>)}
+      </select>
+      <button type="button" onClick={() => setRefresh(count => count + 1)}>Refresh history</button>
+    </div>
+    {(offset > 0 || page?.nextOffset != null) && <div className="ssh-validation-controls" aria-label="History pages" role="group">
+      <button type="button" disabled={offset === 0} onClick={() => { setSelected(''); setOffset(Math.max(0, offset - pageSize)); }}>Newer runs</button>
+      <button type="button" disabled={page?.nextOffset == null} onClick={() => { if (page?.nextOffset != null) { setSelected(''); setOffset(page.nextOffset); } }}>Older runs</button>
+    </div>}
+    {listError && <p role="alert">{listError}</p>}
+    {detailError && <p role="alert">{detailError}</p>}
+    {selected && !run && !detailError && <p role="status">Loading saved run…</p>}
+    {run?.detail.job.id === selected && <div key={selected}>
+      {controls && <JobControls job={run.detail.job} onUpdate={() => setMutation(count => count + 1)} />}
+      <RunResult run={run} title={`Job for ${run.detail.job.target_id}`} endpointTests={endpointTests}
+        onImport={onImport} onEdit={editable ? (id, overrides) => {
+          setRun(previous => previous?.detail.job.id === selected ? {
+            ...previous, rows: previous.rows?.map(row => row.resource_id === id ? { ...row, overrides } : row),
+          } : previous);
+        } : undefined} />
+    </div>}
+  </section>;
+}

@@ -3,3 +3,18 @@
 .ssh-validation-controls select { min-width: 0; max-width: 100%; }
 .ssh-validation-controls :is(button, select) { padding: .5rem; font: inherit; }
 .ssh-validation-runs section { border-block-start: 1px solid currentColor; margin-block-start: 1.25rem; }
+.ssh-validation-history { border-block-start: 1px solid currentColor; margin-block-start: 1.5rem; }
+.ssh-validation-history .ssh-validation-controls + .ssh-validation-controls { margin-block-start: .75rem; }
+.discovery-resource-group { margin-inline-start: 1rem; }
+.discovery-resource-group button { text-align: start; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.discovery-resource-group button[aria-pressed="true"] { font-weight: bold; }
+.discovery-resource-detail { padding-inline: .75rem; border-inline-start: .2rem solid currentColor; }
+.discovery-resource-detail dl > div { display: flex; flex-wrap: wrap; gap: .4rem; }
+.discovery-resource-detail dd { margin-inline-start: 0; }
+.discovery-review-notes { white-space: pre-wrap; }
+.discovery-overrides { display: grid; gap: .65rem; max-width: 34rem; }
+.discovery-overrides :is(h5, p) { margin: 0; }
+.discovery-overrides label { display: grid; gap: .25rem; }
+.discovery-overrides :is(input, textarea) { box-sizing: border-box; width: 100%; font: inherit; }
+.discovery-overrides textarea { min-height: 5rem; resize: vertical; }
+.discovery-overrides button { justify-self: start; }

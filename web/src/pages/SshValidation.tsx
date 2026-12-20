@@ -2,21 +2,10 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import './ssh-validation.css';
 
-type Targets = { mode: 'demo' | 'ssh'; targets: { id: string; name: string }[] };
-type Detail = { job: { id: string; state: string }; stages: { provider_id: string; state: string }[] };
-type Row = { resource_id: number; kind: string; native_key: string; provider_id: string; detected: Record<string, string> };
-type Run = { detail: Detail; rows?: Row[] };
-const terminal = new Set(['succeeded', 'partial', 'failed', 'cancelled', 'paused']);
+import { discoveryRequest, type Detail, type Row, type Run, type Targets } from '../discovery-api';
+import { RunResult, SavedRuns } from '../components/DiscoveryRuns';
 
-async function request<T>(path: string, signal: AbortSignal, body?: unknown): Promise<T> {
-  const response = await fetch(`/api/discovery${path}`, {
-    signal, method: body ? 'POST' : 'GET',
-    ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(data?.error ?? `Request failed (${response.status})`);
-  return data as T;
-}
+const terminal = new Set(['succeeded', 'partial', 'failed', 'cancelled', 'paused']);
 
 function compare(first: Run, second: Run): string {
   if (first.detail.job.state !== 'succeeded' || second.detail.job.state !== 'succeeded' || !first.rows || !second.rows) {
@@ -38,11 +27,12 @@ export function SshValidationPage() {
   const [target, setTarget] = useState('');
   const [runs, setRuns] = useState<Run[]>([]);
   const [busy, setBusy] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [error, setError] = useState('');
 
   useEffect(() => {
     const loading = new AbortController();
-    request<Targets>('/targets', loading.signal).then(data => {
+    discoveryRequest<Targets>('/targets', loading.signal).then(data => {
       setConfig(data);
       setTarget(data.targets[0]?.id ?? '');
     }).catch(err => {
@@ -63,16 +53,16 @@ export function SshValidationPage() {
     try {
       for (let i = 0; i < 2; i++) {
         scope.throwIfAborted();
-        let detail = await request<Detail>('/jobs', scope, { targetId: target, providers: ['platform', 'systemd'] });
+        let detail = await discoveryRequest<Detail>('/jobs', scope, { targetId: target, providers: ['platform', 'systemd'] });
         const path = `/jobs/${encodeURIComponent(detail.job.id)}`;
         const update = (value: Run) => setRuns(previous => [...previous.slice(0, i), value]);
         update({ detail });
         while (!terminal.has(detail.job.state)) {
           await new Promise(resolve => window.setTimeout(resolve, 800));
-          detail = await request<Detail>(path, scope);
+          detail = await discoveryRequest<Detail>(path, scope);
           update({ detail });
         }
-        const { inventory } = await request<{ inventory: Row[] }>(`${path}/inventory`, scope);
+        const { inventory } = await discoveryRequest<{ inventory: Row[] }>(`${path}/inventory`, scope);
         update({ detail, rows: inventory });
         if (detail.job.state !== 'succeeded') break;
       }
@@ -81,7 +71,10 @@ export function SshValidationPage() {
         ? 'Stopped waiting after two minutes. Any submitted job may still complete on the server.'
         : err instanceof Error ? err.message : 'Validation request failed.');
     } finally {
-      if (!signal.aborted) setBusy(false);
+      if (!signal.aborted) {
+        setBusy(false);
+        setHistoryVersion(version => version + 1);
+      }
       controller.current = undefined;
     }
   }
@@ -102,15 +95,9 @@ export function SshValidationPage() {
     {config && !config.targets.length && <p>Register an eligible target and check the server’s discovery configuration.</p>}
     {error && <p role="alert">{error}</p>}
     <div aria-live="polite" className="ssh-validation-runs">
-      {runs.map(({ detail, rows }, i) => <section key={detail.job.id}>
-        <h2>Run {i + 1}: {detail.job.state}</h2>
-        <p>Job ID: <code>{detail.job.id}</code></p>
-        <ul>{detail.stages.map(stage => <li key={stage.provider_id}>{stage.provider_id}: {stage.state}</li>)}</ul>
-        {rows && <details><summary>{rows.length} inventory observations</summary>
-          <ul>{rows.map(row => <li key={row.resource_id}><code>{row.native_key}</code> (#{row.resource_id}) — {Object.entries(row.detected).map(([field, value]) => `${field}: ${value}`).join(', ')}</li>)}</ul>
-        </details>}
-      </section>)}
+      {runs.map((run, i) => <RunResult key={run.detail.job.id} run={run} title={`Run ${i + 1}`} />)}
       {runs.length === 2 && runs.every(result => result.rows) && <p><strong>Repeat-run check:</strong> {compare(runs[0], runs[1])}</p>}
     </div>
+    {config && <SavedRuns version={historyVersion} />}
   </main>;
 }

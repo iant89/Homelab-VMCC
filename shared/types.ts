@@ -79,6 +79,12 @@ export interface ServiceUserMeta {
   monitoring: MonitoringPrefs;
 }
 
+export interface ServiceDiscoveryOrigin {
+  jobId: string;
+  resourceId: number;
+  importedAt: string;
+}
+
 /** Persisted discovered state (separate from user metadata). */
 export interface DiscoveredServiceRecord {
   id: string;
@@ -93,6 +99,8 @@ export interface DiscoveredServiceRecord {
   discoveredAt: string;
   lastSeenAt: string;
   lastUpdatedAt: string;
+  discoveryOrigin?: ServiceDiscoveryOrigin;
+  importDefaults?: Pick<ServiceUserMeta, 'displayName' | 'notes'>;
 }
 
 /** API view of a service: discovered state merged with user metadata. */
@@ -127,6 +135,7 @@ export interface ManagedService {
   vmName: string;
   vmHost: string;
   vmState: VmConnectionState;
+  discoveryOrigin?: ServiceDiscoveryOrigin;
 }
 
 export interface ServiceConfigUpdate {

@@ -1,16 +1,9 @@
 import { reconcileUnitLists } from '../systemd.js';
 import type { Transport } from '../transport.js';
+import { collectDiscoveryOutput as collect } from './collect.js';
 import type { DiscoveryProvider } from './jobs.js';
 
 export function linuxProviders(transportFor: (targetId: string) => Pick<Transport, 'exec'>): Map<string, DiscoveryProvider> {
-  const timeoutMs = 10_000;
-  async function collect(transport: Pick<Transport, 'exec'>, argv: string[], maxOutputBytes: number) {
-    const result = await transport.exec(argv, { timeoutMs, maxOutputBytes, sudo: false });
-    if (result.code !== 0 || Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > maxOutputBytes) {
-      throw new Error('Discovery command failed or exceeded its output limit');
-    }
-    return result.stdout;
-  }
   const systemctl = ['env', 'LC_ALL=C', 'TZ=UTC', 'systemctl'];
   const flags = ['--type=service', '--no-legend', '--no-pager', '--plain', '--full'];
   return new Map<string, DiscoveryProvider>([

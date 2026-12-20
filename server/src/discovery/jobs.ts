@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { DiscoveryInventory, validateObservations, type Observation } from './inventory.js';
+import { DiscoveryInventory, validateObservations, type Observation, type ResourceOverrides } from './inventory.js';
 
 type State = 'queued' | 'running' | 'paused' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
 type Job = { id: string; target_id: string; state: State; requested_action: 'pause' | 'cancel' | null };
 type Stage = { position: number; provider_id: string; attempts: number; state: string };
-export type DiscoveryProvider = { retryInterrupted?: boolean; run(targetId: string): Promise<void | readonly Observation[]> };
+export type DiscoveryProvider = { appliesTo?(targetId: string): boolean; retryInterrupted?: boolean; run(targetId: string): Promise<void | readonly Observation[]> };
 const MAX_ATTEMPTS = 2;
 const MAX_ACTIVE = 100;
 
@@ -22,7 +22,7 @@ export class DiscoveryJobs {
       const jobs = db.prepare("SELECT * FROM jobs WHERE state = 'running'").all() as Job[];
       for (const job of jobs) {
         for (const stage of this.stages(job.id).filter(stage => stage.state === 'running')) {
-          const retry = this.handlers.get(stage.provider_id)?.retryInterrupted && stage.attempts < MAX_ATTEMPTS;
+          const retry = this.providerApplies(stage.provider_id, job.target_id) && this.handlers.get(stage.provider_id)?.retryInterrupted && stage.attempts < MAX_ATTEMPTS;
           this.setStage(job.id, stage.position, retry ? 'pending' : 'failed', retry ? 'stage_requeued' : 'stage_interrupted');
         }
         if (!this.boundary(job)) this.setJob(job.id, 'queued');
@@ -32,7 +32,7 @@ export class DiscoveryJobs {
 
   create(targetId: string, providers: readonly string[]): string {
     if (!targetId || targetId.length > 128 || !providers.length || providers.length > 16 ||
-        new Set(providers).size !== providers.length || providers.some(id => !this.handlers.has(id))) {
+        new Set(providers).size !== providers.length || providers.some(id => !this.providerApplies(id, targetId))) {
       throw new Error('Invalid discovery target or provider selection');
     }
     return this.tx(() => {
@@ -52,8 +52,17 @@ export class DiscoveryJobs {
     return this.db.prepare('SELECT * FROM jobs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?').all(limit, offset);
   }
 
+  providerApplies(id: string, targetId: string): boolean {
+    const handler = this.handlers.get(id);
+    return !!handler && (handler.appliesTo?.(targetId) ?? true);
+  }
+
   hasProvider(id: string): boolean {
     return this.handlers.has(id);
+  }
+
+  setResourceOverrides(jobId: string, resourceId: number, overrides: ResourceOverrides) {
+    return this.tx(() => this.inventory.setOverrides(jobId, resourceId, overrides));
   }
 
   readInventory(id: string) {
@@ -110,7 +119,7 @@ export class DiscoveryJobs {
         const handler = this.handlers.get(stage.provider_id);
         let code = 'stage_succeeded';
         let observations: Observation[] = [];
-        if (!handler) code = 'provider_unavailable';
+        if (!handler || !this.providerApplies(stage.provider_id, job.target_id)) code = 'provider_unavailable';
         else {
           try {
             const result = await handler.run(job.target_id);

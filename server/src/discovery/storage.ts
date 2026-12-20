@@ -53,6 +53,16 @@ const migrations = [
     FOREIGN KEY (job_id, position) REFERENCES stages(job_id, position) ON DELETE CASCADE
   ) STRICT;
   CREATE INDEX observations_by_stage ON observations(job_id, position);`,
+  `CREATE TABLE resource_overrides (
+    resource_id INTEGER PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,
+    display_name TEXT CHECK (display_name IS NULL OR length(display_name) BETWEEN 1 AND 100),
+    notes TEXT CHECK (notes IS NULL OR length(notes) BETWEEN 1 AND 2000),
+    CHECK (display_name IS NOT NULL OR notes IS NOT NULL)
+  ) STRICT;`,
+  `CREATE TABLE resource_endpoints (
+    resource_id INTEGER PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,
+    url TEXT NOT NULL CHECK (length(url) BETWEEN 1 AND 2048)
+  ) STRICT;`,
 ];
 
 function pragma(db: DatabaseSync, name: 'application_id' | 'user_version'): number {
