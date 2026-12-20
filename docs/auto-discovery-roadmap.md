@@ -194,3 +194,5 @@ Phase 6 progress: opt-in process groups record bounded task-name counts without 
 Phase 6 progress: opt-in HTTP identification records bounded, low-confidence server-header hints for saved operator-approved endpoints only. Cross-provider relationship reconciliation and live validation remain pending.
 
 Phase 6 progress: stored, same-target source associations connect HTTP observations to the resources that explicitly supplied their URL. Ambiguous sources remain separate; inferred container/process/listener matches remain pending.
+
+Phase 6 progress: inventory now records explicit `hosts` relationships between a platform observation and non-HTTP resources observed on that same registered target in the same job. Links reconcile regardless of provider stage order and are exposed in resource details. This is target-scope evidence only: it does not infer which process serves a listener, which container owns a port, or which resource answered an HTTP probe. Fine-grained cross-provider identity reconciliation remains pending.

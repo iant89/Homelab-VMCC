@@ -44,6 +44,34 @@ test('repeat runs reconcile identities but preserve historical detections and ta
   assert.equal(db.prepare('SELECT count(*) AS total FROM resources').get()?.total, 2);
 });
 
+test('host relationships reconcile out-of-order target observations without claiming endpoint ownership', async t => {
+  const db = fixture(t);
+  const inventory = new DiscoveryInventory(db);
+  const endpoint: Observation = {
+    kind: 'http-endpoint', nativeKey: 'https://example.test/',
+    detected: { outcome: 'responded', status: '200', serverHint: 'unknown', confidence: 'none' },
+  };
+  const jobs = new DiscoveryJobs(db, new Map([
+    ['local', { run: async () => [unit('active')] }],
+    ['platform', { run: async () => [{ kind: 'platform', nativeKey: 'host', detected: { os: 'linux', architecture: 'x86_64' } }] }],
+    ['http', { run: async () => [endpoint] }],
+  ]));
+  const id = jobs.create('alpha', ['local', 'http', 'platform']);
+  await jobs.drain();
+  const rows = inventory.forJob(id);
+  const platform = rows.find(row => row.kind === 'platform')!;
+  const service = rows.find(row => row.kind === 'systemd-service')!;
+  const http = rows.find(row => row.kind === 'http-endpoint')!;
+  assert.deepEqual(platform.relationships, [{ relatedResourceId: service.resource_id, relationship: 'hosts', direction: 'outgoing', evidence: 'same-registered-target' }]);
+  assert.deepEqual(service.relationships, [{ relatedResourceId: platform.resource_id, relationship: 'hosts', direction: 'incoming', evidence: 'same-registered-target' }]);
+  assert.deepEqual(http.relationships, []);
+  assert.equal(db.prepare('SELECT count(*) AS total FROM resource_relationships').get()?.total, 1);
+
+  const partial = jobs.create('alpha', ['local']);
+  await jobs.drain();
+  assert.deepEqual(inventory.forJob(partial)[0].relationships, [], 'prior jobs must not supply missing relationship evidence');
+});
+
 test('invalid provider output does not erase inventory from a successful stage', async t => {
   const db = fixture(t);
   const inventory = new DiscoveryInventory(db);
