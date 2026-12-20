@@ -7,6 +7,12 @@ import { discoveryBrowserUrl } from '../../../shared/discovery-url.js';
 const atom = z.string().regex(/^[A-Za-z0-9_.@:-]{1,64}$/);
 const maxEndpointSources = 50;
 export type ApprovedEndpoint = { url: string; resourceIds: number[] };
+export type ResourceRelationship = {
+  relatedResourceId: number;
+  relationship: 'hosts';
+  direction: 'outgoing' | 'incoming';
+  evidence: 'same-registered-target';
+};
 export const processName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.:@+\/-]{0,63}$/);
 const observation = z.discriminatedUnion('kind', [
   z.object({
@@ -111,6 +117,22 @@ export class DiscoveryInventory {
         }
       }
     }
+    this.reconcileHostRelationships(stage.jobId, stage.targetId);
+  }
+
+  /** Link target-scoped observations only when the same job contains its platform identity. */
+  private reconcileHostRelationships(jobId: string, targetId: string): void {
+    const platform = this.db.prepare(`SELECT r.id FROM observations o JOIN resources r ON r.id = o.resource_id
+      WHERE o.job_id = ? AND r.target_id = ? AND r.provider_id = 'platform' AND r.kind = 'platform' LIMIT 1`)
+      .get(jobId, targetId);
+    if (!platform) return;
+    const sourceId = Number(platform.id);
+    this.db.prepare(`INSERT INTO resource_relationships
+      (job_id, source_resource_id, relationship, target_resource_id, evidence)
+      SELECT ?, ?, 'hosts', r.id, 'same-registered-target'
+      FROM observations o JOIN resources r ON r.id = o.resource_id
+      WHERE o.job_id = ? AND r.target_id = ? AND r.id <> ? AND r.kind <> 'http-endpoint'
+      ON CONFLICT DO NOTHING`).run(jobId, sourceId, jobId, targetId, sourceId);
   }
 
   approvedEndpoints(targetId: string, allowed: ReadonlySet<string>): ApprovedEndpoint[] {
@@ -159,6 +181,22 @@ export class DiscoveryInventory {
       if (!items) { items = []; sources.set(key, items); }
       items.push({ resourceId: Number(row.id), kind: String(row.kind), nativeKey: String(row.native_key) });
     }
+    const relationships = new Map<number, ResourceRelationship[]>();
+    const edges = this.db.prepare(`SELECT source_resource_id, target_resource_id, relationship, evidence
+      FROM resource_relationships WHERE job_id = ? ORDER BY source_resource_id, target_resource_id`).all(jobId);
+    const addRelationship = (id: number, item: ResourceRelationship) => {
+      let items = relationships.get(id);
+      if (!items) { items = []; relationships.set(id, items); }
+      items.push(item);
+    };
+    for (const edge of edges) {
+      const source = Number(edge.source_resource_id);
+      const target = Number(edge.target_resource_id);
+      const relationship = String(edge.relationship) as ResourceRelationship['relationship'];
+      const evidence = String(edge.evidence) as ResourceRelationship['evidence'];
+      addRelationship(source, { relatedResourceId: target, relationship, direction: 'outgoing', evidence });
+      addRelationship(target, { relatedResourceId: source, relationship, direction: 'incoming', evidence });
+    }
     return this.db.prepare(`SELECT r.id AS resource_id, r.target_id, r.provider_id, r.kind,
         r.native_key, o.position, o.name, o.detected_json, o.observed_at, v.display_name, v.notes, e.url
       FROM observations o JOIN resources r ON r.id = o.resource_id
@@ -175,6 +213,7 @@ export class DiscoveryInventory {
           endpointUrl: typeof row.url === 'string' ? discoveryBrowserUrl(row.url) : null,
         },
         endpointSources: sources.get(`${row.position}:${row.resource_id}`) ?? [],
+        relationships: relationships.get(Number(row.resource_id)) ?? [],
         detected: JSON.parse(String(row.detected_json)) as Observation['detected'],
       }));
   }

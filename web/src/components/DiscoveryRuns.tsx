@@ -84,6 +84,18 @@ function InventoryTree({ rows, target, jobId, onEdit, onImport, endpointTests }:
       <p>Source: {current.provider_id} · Observed {new Date(current.observed_at).toLocaleString()}</p>
       {!visible.includes(current) && <p>This resource is hidden by the current filter.</p>}
       <dl>{Object.entries(current.detected).map(([field, value]) => <div key={field}><dt>{field}</dt><dd>{value}</dd></div>)}</dl>
+      {current.relationships && current.relationships.length > 0 && <>
+        <h5>Infrastructure relationships</h5>
+        <p>These links reflect observations from the same registered target. They do not imply application, process, or listener ownership.</p>
+        <ul>{current.relationships.map(link => {
+          const related = rows.find(row => row.resource_id === link.relatedResourceId);
+          const verb = link.direction === 'outgoing' ? 'hosts' : 'hosted on';
+          return <li key={`${link.relationship}:${link.relatedResourceId}`}>
+            {related ? <button type="button" onClick={() => setSelected(related.resource_id)}>{verb}: {related.overrides?.displayName ?? related.name} (#{related.resource_id})</button>
+              : <span>{verb}: resource #{link.relatedResourceId}</span>}
+          </li>;
+        })}</ul>
+      </>}
       {current.overrides?.notes && <p className="discovery-review-notes"><strong>Review notes:</strong> {current.overrides.notes}</p>}
       {endpoint && <p><a href={endpoint} target="_blank" rel="noopener noreferrer">Open configured URL (new tab)</a></p>}
       {endpoint && endpointTests && <EndpointTest key={`${current.resource_id}:${endpoint}`} jobId={jobId} resourceId={current.resource_id} />}

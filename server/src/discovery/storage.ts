@@ -73,6 +73,16 @@ const migrations = [
     FOREIGN KEY (resource_id, job_id, position) REFERENCES observations(resource_id, job_id, position) ON DELETE CASCADE
   ) STRICT;
   CREATE INDEX endpoint_sources_by_job ON observation_endpoint_sources(job_id, position, resource_id);`,
+  `CREATE TABLE resource_relationships (
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    source_resource_id INTEGER NOT NULL REFERENCES resources(id),
+    relationship TEXT NOT NULL CHECK (relationship IN ('hosts')),
+    target_resource_id INTEGER NOT NULL REFERENCES resources(id),
+    evidence TEXT NOT NULL CHECK (evidence IN ('same-registered-target')),
+    CHECK (source_resource_id <> target_resource_id),
+    PRIMARY KEY (job_id, source_resource_id, relationship, target_resource_id)
+  ) STRICT;
+  CREATE INDEX relationships_by_job ON resource_relationships(job_id, source_resource_id, relationship);`,
 ];
 
 function pragma(db: DatabaseSync, name: 'application_id' | 'user_version'): number {
