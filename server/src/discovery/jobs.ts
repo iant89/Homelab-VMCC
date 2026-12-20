@@ -83,6 +83,10 @@ export class DiscoveryJobs {
     return this.job(id) ? this.inventory.forJob(id) : undefined;
   }
 
+  readComparison(id: string) {
+    return this.job(id) ? this.inventory.compareJob(id) : undefined;
+  }
+
   read(id: string) {
     const job = this.job(id);
     if (!job) return undefined;

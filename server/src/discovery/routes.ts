@@ -74,7 +74,7 @@ export function discoveryRouter(jobs: DiscoveryJobs, targetExists: (id: string) 
       managedServiceId: row.kind === 'systemd-service' && row.provider_id === 'systemd'
         ? catalog?.get(ServiceRegistry.idOf(row.target_id, row.native_key))?.id : undefined,
       guestSshTarget: row.kind === 'proxmox-guest' ? guestSshTarget?.(row.target_id, row.native_key) : undefined,
-    })) });
+    })), comparison: jobs.readComparison(jobId.parse(req.params.id)) });
   });
 
   router.post('/jobs/:id/inventory/:resourceId/guest-discovery', (req, res) => {
