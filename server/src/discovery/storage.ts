@@ -104,6 +104,11 @@ const migrations = [
     created_at INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX guest_target_mappings_by_parent ON guest_target_mappings(parent_job_id, guest_resource_id);`,
+  `CREATE TABLE resource_review_state (
+    resource_id INTEGER PRIMARY KEY NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+    ignored_at INTEGER NOT NULL
+  ) STRICT;`,
+  `CREATE INDEX jobs_history ON jobs(created_at DESC, id DESC);`,
 ];
 
 function pragma(db: DatabaseSync, name: 'application_id' | 'user_version'): number {

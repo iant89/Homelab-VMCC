@@ -283,6 +283,17 @@ export class DiscoveryInventory {
     });
   }
 
+  setIgnored(jobId: string, resourceId: number, ignored: boolean): boolean {
+    if (!this.db.prepare('SELECT 1 FROM observations WHERE job_id = ? AND resource_id = ?').get(jobId, resourceId)) return false;
+    if (ignored) {
+      this.db.prepare(`INSERT INTO resource_review_state (resource_id, ignored_at) VALUES (?, ?)
+        ON CONFLICT (resource_id) DO NOTHING`).run(resourceId, Date.now());
+    } else {
+      this.db.prepare('DELETE FROM resource_review_state WHERE resource_id = ?').run(resourceId);
+    }
+    return true;
+  }
+
   setOverrides(jobId: string, resourceId: number, overrides: ResourceOverrides): boolean {
     if (!this.db.prepare('SELECT 1 FROM observations WHERE job_id = ? AND resource_id = ?').get(jobId, resourceId)) return false;
     if (overrides.displayName === null && overrides.notes === null) {
@@ -338,15 +349,17 @@ export class DiscoveryInventory {
       addRelationship(target, { relatedResourceId: source, relationship, direction: 'incoming', evidence });
     }
     return this.db.prepare(`SELECT r.id AS resource_id, r.target_id, r.provider_id, r.kind,
-        r.native_key, o.position, o.name, o.detected_json, o.observed_at, v.display_name, v.notes, e.url
+        r.native_key, o.position, o.name, o.detected_json, o.observed_at, v.display_name, v.notes, e.url, review.ignored_at
       FROM observations o JOIN resources r ON r.id = o.resource_id
       LEFT JOIN resource_overrides v ON v.resource_id = r.id
       LEFT JOIN resource_endpoints e ON e.resource_id = r.id
+      LEFT JOIN resource_review_state review ON review.resource_id = r.id
       WHERE o.job_id = ? ORDER BY o.position, r.kind, r.native_key`).all(jobId)
       .map(row => ({
         resource_id: Number(row.resource_id), target_id: String(row.target_id), provider_id: String(row.provider_id),
         kind: String(row.kind), native_key: String(row.native_key), position: Number(row.position),
         name: String(row.name), observed_at: Number(row.observed_at),
+        ignored: typeof row.ignored_at === 'number', ignoredAt: typeof row.ignored_at === 'number' ? Number(row.ignored_at) : null,
         overrides: {
           displayName: typeof row.display_name === 'string' ? row.display_name : null,
           notes: typeof row.notes === 'string' ? row.notes : null,

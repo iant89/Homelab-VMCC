@@ -113,6 +113,16 @@ export function discoveryRouter(jobs: DiscoveryJobs, targetExists: (id: string) 
     res.json({ overrides });
   });
 
+  router.post('/jobs/:id/inventory/:resourceId/review-state', (req, res) => {
+    const id = jobId.parse(req.params.id);
+    const resourceId = resourceIdSchema.parse(req.params.resourceId);
+    const { ignored } = z.object({ ignored: z.boolean() }).strict().parse(req.body);
+    if (!jobs.setResourceIgnored(id, resourceId, ignored)) {
+      return res.status(404).json({ error: 'Resource not found in this discovery job' });
+    }
+    res.json({ ignored });
+  });
+
   router.post('/jobs/:id/inventory/:resourceId/test-endpoint', async (req, res, next) => {
     try {
       if (!probe) return res.status(403).json({ error: 'Backend endpoint tests are disabled' });

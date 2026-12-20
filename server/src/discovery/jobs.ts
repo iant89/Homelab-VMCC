@@ -79,6 +79,10 @@ export class DiscoveryJobs {
     return this.tx(() => this.inventory.setOverrides(jobId, resourceId, overrides));
   }
 
+  setResourceIgnored(jobId: string, resourceId: number, ignored: boolean) {
+    return this.tx(() => this.inventory.setIgnored(jobId, resourceId, ignored));
+  }
+
   readInventory(id: string) {
     return this.job(id) ? this.inventory.forJob(id) : undefined;
   }
