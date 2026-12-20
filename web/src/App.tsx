@@ -9,6 +9,7 @@ import { SettingsPage } from './pages/Settings';
 import { VmDetailPage, VmsPage } from './pages/Vms';
 import { ProxmoxPage } from './pages/Proxmox';
 import { SshValidationPage } from './pages/SshValidation';
+import { DiscoveryLiveValidationPage } from './pages/DiscoveryLiveValidation';
 import { useData } from './store';
 import { TerminalsProvider, TerminalWorkspace, useTerminals } from './terminals';
 
@@ -30,7 +31,8 @@ function Shell() {
   const { connected, summary } = useData();
   const { tabs } = useTerminals();
   const { pathname, search } = useLocation();
-  const validation = new URLSearchParams(search).get('test') === 'sshvalidation';
+  const hiddenTest = new URLSearchParams(search).get('test');
+  const validation = hiddenTest === 'sshvalidation' || hiddenTest === 'discoverylive';
   const navigate = useNavigate();
   const badge = (id: string) => (id === 'terminals' ? tabs.length || undefined : id === 'services' ? summary?.failed || undefined : undefined);
   return (
@@ -59,7 +61,8 @@ function Shell() {
         </SideNavigation>
       }
     >
-      {validation ? <SshValidationPage /> : <Routes>
+      {hiddenTest === 'sshvalidation' ? <SshValidationPage />
+        : hiddenTest === 'discoverylive' ? <DiscoveryLiveValidationPage /> : <Routes>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/vms" element={<VmsPage />} />
         <Route path="/vms/:id" element={<VmDetailPage />} />

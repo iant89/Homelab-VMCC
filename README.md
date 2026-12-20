@@ -43,6 +43,10 @@ To expose selected saved connections as Discovery Center targets, set `VMCC_DISC
 
 To expose Podman inventory for selected SSH hosts, set `VMCC_DISCOVERY_PODMAN_TARGETS` to registered VM IDs also present in `VMCC_DISCOVERY_SSH_TARGETS`, restart VMCC, then select **Include Podman containers** in Discovery Center. The provider reports the current SSH user's Podman scope (rootless/rootful) and does not use sudo or access another user's container store. See [discovery setup and limits](docs/discovery-foundation.md#optional-podman-inventory-provider) for collected fields and safety boundaries.
 
+## Kubernetes Discovery Provider
+
+To expose an explicitly selected Kubernetes context on an SSH-managed host, configure `VMCC_DISCOVERY_KUBERNETES_CONTEXTS` as `registered-vm-id=context-name` mappings and ensure each VM is also in `VMCC_DISCOVERY_SSH_TARGETS`. The context must be present in that SSH user's trusted default kubeconfig; only the configured context is queried. Select **Include Kubernetes resources** in Discovery Center. Kubernetes API permissions and kubeconfig authentication remain operator-controlled. See [discovery setup and limits](docs/discovery-foundation.md#optional-kubernetes-inventory-provider) for exact scope and safety limits. Operators should also review the [Discovery operations and release checks](docs/discovery-operations.md) for retention, backups, restores, and release hardening.
+
 ## Services feature
 
 | Area | Implementation |

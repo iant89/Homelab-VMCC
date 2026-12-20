@@ -77,6 +77,14 @@ export class ServiceRegistry extends EventEmitter {
     };
   }
 
+  discoveryProvenance(): { jobIds: ReadonlySet<string>; resourceIds: ReadonlySet<number> } {
+    const origins = Object.values(this.discovered.data.services).flatMap(record => record.discoveryOrigin ? [record.discoveryOrigin] : []);
+    return {
+      jobIds: new Set(origins.map(origin => origin.jobId)),
+      resourceIds: new Set(origins.map(origin => origin.resourceId)),
+    };
+  }
+
   list(): ManagedService[] {
     return Object.values(this.discovered.data.services)
       .filter((r) => this.vms.get(r.vmId))

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { discoveryAllowlist, discoveryTargetAllowed, proxmoxDiscoveryAllowlist, proxmoxGuestSshMappings } from './targets.js';
+import { discoveryAllowlist, discoveryTargetAllowed, kubernetesDiscoveryContexts, proxmoxDiscoveryAllowlist, proxmoxGuestSshMappings } from './targets.js';
 
 test('Proxmox discovery allowlist accepts only registered-connection UUID syntax and fails closed', () => {
   const id = '01234567-89ab-cdef-0123-456789abcdef';
@@ -40,6 +40,20 @@ test('SSH discovery is default-deny and demo mode cannot authorize real targets'
   assert.equal(discoveryTargetAllowed('mock', { mock: {} }, true, allowed), true);
 });
 
+
+test('Kubernetes context mappings require unique registered-style SSH targets and safe context names', () => {
+  assert.deepEqual(kubernetesDiscoveryContexts('linux=k3s-prod,backup=cluster:west_2'), [
+    { targetId: 'linux', context: 'k3s-prod' },
+    { targetId: 'backup', context: 'cluster:west_2' },
+  ]);
+  for (const input of ['linux=ctx,linux=other', '192.0.2.5=ctx', 'linux=ctx;touch', 'linux=']) {
+    const warnings: string[] = [];
+    assert.deepEqual(kubernetesDiscoveryContexts(input, message => warnings.push(message)), []);
+    assert.equal(warnings.length, 1);
+    assert.ok(!warnings[0].includes(input));
+  }
+  assert.deepEqual(kubernetesDiscoveryContexts(undefined), []);
+});
 
 test('malformed optional configuration disables all SSH discovery without throwing or logging the input', () => {
   for (const input of ['linux,192.0.2.1', 'linux,', 'linux,,backup', '"linux"', 'Linux Host']) {

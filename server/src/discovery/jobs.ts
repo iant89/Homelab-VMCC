@@ -5,7 +5,8 @@ import { DiscoveryInventory, validateObservations, type Observation, type Resour
 type State = 'queued' | 'running' | 'paused' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
 type Job = { id: string; target_id: string; state: State; requested_action: 'pause' | 'cancel' | null };
 type Stage = { position: number; provider_id: string; attempts: number; state: string };
-export type DiscoveryProviderResult = { observations: readonly Observation[]; partial?: boolean };
+export type DiscoveryDiagnosticCode = 'kubernetes_namespaces_unavailable' | 'kubernetes_resources_unavailable';
+export type DiscoveryProviderResult = { observations: readonly Observation[]; partial?: boolean; diagnostics?: readonly DiscoveryDiagnosticCode[] };
 export type DiscoveryProvider = {
   appliesTo?(targetId: string): boolean;
   retryInterrupted?: boolean;
@@ -14,6 +15,13 @@ export type DiscoveryProvider = {
 };
 const MAX_ATTEMPTS = 2;
 const MAX_ACTIVE = 100;
+const DEFAULT_HISTORY_JOBS = 100;
+const DEFAULT_HISTORY_AGE_MS = 180 * 24 * 60 * 60 * 1000;
+type DiscoveryProvenance = { jobIds: ReadonlySet<string>; resourceIds: ReadonlySet<number> };
+export type DiscoveryRetentionOptions = { maxCompletedJobs?: number; maxAgeMs?: number };
+const diagnosticCodes = new Set<DiscoveryDiagnosticCode>([
+  'kubernetes_namespaces_unavailable', 'kubernetes_resources_unavailable',
+]);
 
 export class DiscoveryQueueFull extends Error {}
 
@@ -22,7 +30,12 @@ export class DiscoveryJobs {
   private draining?: Promise<void>;
   private inventory: DiscoveryInventory;
 
-  constructor(private db: DatabaseSync, private handlers: ReadonlyMap<string, DiscoveryProvider>) {
+  constructor(
+    private db: DatabaseSync,
+    private handlers: ReadonlyMap<string, DiscoveryProvider>,
+    private retainedProvenance: () => DiscoveryProvenance = () => ({ jobIds: new Set(), resourceIds: new Set() }),
+    private retention: DiscoveryRetentionOptions = {},
+  ) {
     this.inventory = new DiscoveryInventory(db);
     this.tx(() => {
       const jobs = db.prepare("SELECT * FROM jobs WHERE state = 'running'").all() as Job[];
@@ -34,6 +47,46 @@ export class DiscoveryJobs {
         if (!this.boundary(job)) this.setJob(job.id, 'queued');
       }
     });
+    this.pruneHistory();
+  }
+
+  /** Remove only old/over-limit terminal history; active work and imported provenance are protected. */
+  pruneHistory(now = Date.now()): { jobs: number; resources: number } {
+    const maxJobs = this.retention.maxCompletedJobs ?? DEFAULT_HISTORY_JOBS;
+    const maxAgeMs = this.retention.maxAgeMs ?? DEFAULT_HISTORY_AGE_MS;
+    if (!Number.isInteger(maxJobs) || maxJobs < 0 || !Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+      throw new Error('Invalid discovery retention policy');
+    }
+    const provenance = this.retainedProvenance();
+    const cutoff = now - maxAgeMs;
+    return this.tx(() => {
+      const completed = this.db.prepare(`SELECT id, created_at FROM jobs
+        WHERE state IN ('succeeded','partial','failed','cancelled') ORDER BY created_at DESC, id DESC`).all() as { id: string; created_at: number }[];
+      let retained = 0;
+      let removedJobs = 0;
+      const removeJob = this.db.prepare('DELETE FROM jobs WHERE id = ?');
+      for (const job of completed) {
+        if (provenance.jobIds.has(job.id)) continue;
+        const overLimit = retained >= maxJobs;
+        if (Number(job.created_at) < cutoff || overLimit) {
+          removedJobs += Number(removeJob.run(job.id).changes);
+        } else retained++;
+      }
+      const resources = this.db.prepare(`SELECT id FROM resources
+        WHERE NOT EXISTS (SELECT 1 FROM observations WHERE observations.resource_id = resources.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_relationships WHERE source_resource_id = resources.id OR target_resource_id = resources.id)
+          AND NOT EXISTS (SELECT 1 FROM observation_endpoint_sources WHERE resource_id = resources.id OR source_resource_id = resources.id)
+          AND NOT EXISTS (SELECT 1 FROM guest_target_mappings WHERE guest_resource_id = resources.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_overrides WHERE resource_id = resources.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_endpoints WHERE resource_id = resources.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_review_state WHERE resource_id = resources.id)`).all() as { id: number }[];
+      const removeResource = this.db.prepare('DELETE FROM resources WHERE id = ?');
+      let removedResources = 0;
+      for (const resource of resources) {
+        if (!provenance.resourceIds.has(Number(resource.id))) removedResources += Number(removeResource.run(resource.id).changes);
+      }
+      return { jobs: removedJobs, resources: removedResources };
+    });
   }
 
   create(targetId: string, providers: readonly string[]): string {
@@ -41,6 +94,7 @@ export class DiscoveryJobs {
         new Set(providers).size !== providers.length || providers.some(id => !this.providerApplies(id, targetId))) {
       throw new Error('Invalid discovery target or provider selection');
     }
+    this.pruneHistory();
     return this.tx(() => this.insertJob(targetId, providers));
   }
 
@@ -142,6 +196,7 @@ export class DiscoveryJobs {
         let code = 'stage_succeeded';
         let partial = false;
         let observations: Observation[] = [];
+        let diagnostics: DiscoveryDiagnosticCode[] = [];
         if (!handler || !this.providerApplies(stage.provider_id, job.target_id)) code = 'provider_unavailable';
         else {
           try {
@@ -149,6 +204,7 @@ export class DiscoveryJobs {
               const result = await handler.runWithStatus(job.target_id);
               observations = validateObservations(result.observations);
               partial = result.partial === true;
+              diagnostics = [...new Set((result.diagnostics ?? []).filter(item => diagnosticCodes.has(item)))];
             } else {
               const result = await handler.run(job.target_id);
               if (result !== undefined) observations = validateObservations(result);
@@ -161,8 +217,10 @@ export class DiscoveryJobs {
           }, observations);
           this.setStage(job.id, stage.position, code === 'stage_succeeded' ? 'succeeded' : 'failed', code);
           if (code === 'stage_succeeded' && partial) this.event(job.id, 'provider_partial', stage.position);
+          for (const diagnostic of diagnostics) this.event(job.id, diagnostic, stage.position);
           this.boundary(this.job(job.id)!);
         });
+        this.pruneHistory();
       }
     } finally {
       this.draining = undefined;
