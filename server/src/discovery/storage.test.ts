@@ -11,7 +11,7 @@ test('migration, reopen and offline backup/restore preserve jobs and stages', as
   const snapshot = path.join(dir, 'snapshot.sqlite');
   const db = openDiscoveryDatabase(dir);
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 5);
     assert.throws(() => db.exec("INSERT INTO stages VALUES ('missing',0,'fixture','pending',0)"), /foreign key/i);
     db.exec("INSERT INTO jobs VALUES ('job','target','queued',NULL,1,1); INSERT INTO stages VALUES ('job',0,'fixture','pending',0)");
     await backupDiscoveryDatabase(db, snapshot);
@@ -50,14 +50,14 @@ test('schema v1 upgrades without losing existing job history', t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'vmcc-discovery-v1-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const db = openDiscoveryDatabase(dir);
-  db.exec(`DROP TABLE resource_endpoints; DROP TABLE resource_overrides; DROP TABLE observations; DROP TABLE resources; PRAGMA user_version = 1;
+  db.exec(`DROP TABLE observation_endpoint_sources; DROP TABLE resource_endpoints; DROP TABLE resource_overrides; DROP TABLE observations; DROP TABLE resources; PRAGMA user_version = 1;
     INSERT INTO jobs VALUES ('existing','target','succeeded',NULL,1,2);
     INSERT INTO stages VALUES ('existing',0,'fixture','succeeded',1);
     INSERT INTO job_events (job_id,position,code,created_at) VALUES ('existing',0,'stage_succeeded',2);`);
   db.close();
   const upgraded = openDiscoveryDatabase(dir);
   try {
-    assert.equal(upgraded.prepare('PRAGMA user_version').get()?.user_version, 4);
+    assert.equal(upgraded.prepare('PRAGMA user_version').get()?.user_version, 5);
     assert.equal(upgraded.prepare('SELECT code FROM job_events').get()?.code, 'stage_succeeded');
     assert.equal(upgraded.prepare('SELECT count(*) AS total FROM observations').get()?.total, 0);
   } finally {

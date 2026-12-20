@@ -33,12 +33,13 @@ test('HEAD probe reports a redirect without following it and times out on a sile
   const server = http.createServer((req, res) => {
     seen.push(`${req.method} ${req.url}`);
     if (req.url === '/silent') return;
-    res.writeHead(302, { Location: '/must-not-follow' }).end();
+    res.writeHead(302, { Location: '/must-not-follow', Server: 'nginx/1.25 (private detail)' }).end();
   }).listen(0, '127.0.0.1');
   t.after(() => { server.closeAllConnections(); server.close(); });
   await once(server, 'listening');
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   assert.deepEqual(await probeHead(new URL(`${base}/redirect`)), { outcome: 'redirect', statusCode: 302 });
+  assert.deepEqual(await probeHead(new URL(`${base}/redirect`), 4000, true), { outcome: 'redirect', statusCode: 302, serverHint: 'nginx' });
   assert.deepEqual(await probeHead(new URL(`${base}/silent`), 100), { outcome: 'timeout' });
-  assert.deepEqual(seen, ['HEAD /redirect', 'HEAD /silent']);
+  assert.deepEqual(seen, ['HEAD /redirect', 'HEAD /redirect', 'HEAD /silent']);
 });

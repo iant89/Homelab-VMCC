@@ -2,7 +2,7 @@ export type Targets = { mode: 'demo' | 'ssh'; endpointTests?: boolean; targets: 
 export type SavedJob = { id: string; state: string; target_id: string; created_at: number; updated_at: number; requested_action: 'pause' | 'cancel' | null };
 export type Detail = { job: SavedJob; stages: { provider_id: string; state: string; attempts: number }[]; events: { id: number; code: string }[] };
 export type ResourceOverrides = { displayName: string | null; notes: string | null; endpointUrl?: string | null };
-export type Row = { resource_id: number; target_id: string; observed_at: number; kind: string; native_key: string; name: string; provider_id: string; detected: Record<string, string>; overrides?: ResourceOverrides; managedServiceId?: string };
+export type Row = { resource_id: number; target_id: string; observed_at: number; kind: string; native_key: string; name: string; provider_id: string; detected: Record<string, string>; overrides?: ResourceOverrides; managedServiceId?: string; endpointSources?: { resourceId: number; kind: string; nativeKey: string }[] };
 export type Run = { detail: Detail; rows?: Row[] };
 
 export async function discoveryRequest<T>(path: string, signal: AbortSignal, body?: unknown): Promise<T> {

@@ -3,7 +3,16 @@ import https from 'node:https';
 import { isIPv4 } from 'node:net';
 import { discoveryBrowserUrl } from '../../../shared/discovery-url.js';
 
-export type ProbeResult = { outcome: 'responded' | 'redirect' | 'timeout' | 'unreachable'; statusCode?: number };
+export type ServerHint = 'nginx' | 'apache' | 'caddy' | 'lighttpd' | 'microsoft-iis' | 'envoy';
+
+function serverHint(header: string | undefined): ServerHint | undefined {
+  const label = header?.trim().split(/[\s/(]/, 1)[0]?.toLowerCase();
+  switch (label) {
+    case 'nginx': case 'apache': case 'caddy': case 'lighttpd': case 'microsoft-iis': case 'envoy': return label;
+  }
+}
+
+export type ProbeResult = { outcome: 'responded' | 'redirect' | 'timeout' | 'unreachable'; statusCode?: number; serverHint?: ServerHint };
 export type ProbeDecision = ProbeResult | { outcome: 'not_approved' | 'busy' };
 
 /** Automated probes intentionally support only explicitly approved private IPv4 URLs. */
@@ -28,13 +37,14 @@ export function approvedProbeUrls(raw: string | undefined, warn: (message: strin
 }
 
 /** No body, DNS, redirects, proxy, TLS bypass, or retries for authorized probes. */
-export function probeHead(url: URL, timeoutMs = 4000): Promise<ProbeResult> {
+export function probeHead(url: URL, timeoutMs = 4000, includeHint = false): Promise<ProbeResult> {
   return new Promise(resolve => {
     const signal = AbortSignal.timeout(timeoutMs);
     const transport = url.protocol === 'https:' ? https : http;
     const request = transport.request(url, { method: 'HEAD', agent: false, rejectUnauthorized: true, signal, maxHeaderSize: 8192 }, response => {
       const statusCode = response.statusCode;
-      resolve({ outcome: [300, 301, 302, 303, 307, 308].includes(statusCode ?? 0) ? 'redirect' : 'responded', statusCode });
+      const hint = includeHint && typeof response.headers.server === 'string' ? serverHint(response.headers.server) : undefined;
+      resolve({ ...(hint ? { serverHint: hint } : {}), outcome: [300, 301, 302, 303, 307, 308].includes(statusCode ?? 0) ? 'redirect' : 'responded', statusCode });
       response.destroy();
     });
     request.on('error', () => resolve({ outcome: signal.aborted ? 'timeout' : 'unreachable' }));
@@ -44,12 +54,12 @@ export function probeHead(url: URL, timeoutMs = 4000): Promise<ProbeResult> {
 
 export function createEndpointProbe(allowed: ReadonlySet<string>, probe = probeHead) {
   const active = new Set<string>();
-  return async (savedUrl: string): Promise<ProbeDecision> => {
+  return async (savedUrl: string, includeHint = false): Promise<ProbeDecision> => {
     const url = supportedUrl(savedUrl);
     if (!url || !allowed.has(url)) return { outcome: 'not_approved' };
     if (active.size >= 4 || active.has(url)) return { outcome: 'busy' };
     active.add(url);
-    try { return await probe(new URL(url)); }
+    try { return await probe(new URL(url), 4000, includeHint); }
     finally { active.delete(url); }
   };
 }

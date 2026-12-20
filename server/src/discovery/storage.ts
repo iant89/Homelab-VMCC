@@ -63,6 +63,16 @@ const migrations = [
     resource_id INTEGER PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,
     url TEXT NOT NULL CHECK (length(url) BETWEEN 1 AND 2048)
   ) STRICT;`,
+  `CREATE TABLE observation_endpoint_sources (
+    resource_id INTEGER NOT NULL,
+    job_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    source_resource_id INTEGER NOT NULL REFERENCES resources(id),
+    CHECK (resource_id <> source_resource_id),
+    PRIMARY KEY (resource_id, job_id, position, source_resource_id),
+    FOREIGN KEY (resource_id, job_id, position) REFERENCES observations(resource_id, job_id, position) ON DELETE CASCADE
+  ) STRICT;
+  CREATE INDEX endpoint_sources_by_job ON observation_endpoint_sources(job_id, position, resource_id);`,
 ];
 
 function pragma(db: DatabaseSync, name: 'application_id' | 'user_version'): number {

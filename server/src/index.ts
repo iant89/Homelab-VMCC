@@ -70,21 +70,42 @@ if (discoveryDemo || (!process.env.VMCC_DEMO && discoverySshIds.size)) {
     const { dockerProvider } = await import('./discovery/docker.js');
     providers.set('docker', dockerProvider(transportFor, id => dockerIds.has(id) && targetExists(id)));
   }
+  const networkIds = discoveryAllowlist(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_NETWORK_TARGETS,
+    () => console.warn('[discovery] Local network discovery disabled: VMCC_DISCOVERY_NETWORK_TARGETS must contain registered VM IDs separated by commas.'));
+  if (networkIds.size) {
+    const { networkProvider } = await import('./discovery/network.js');
+    providers.set('network', networkProvider(transportFor, id => networkIds.has(id) && targetExists(id)));
+  }
+  const processIds = discoveryAllowlist(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_PROCESS_TARGETS,
+    () => console.warn('[discovery] Process inventory disabled: VMCC_DISCOVERY_PROCESS_TARGETS must contain registered VM IDs separated by commas.'));
+  if (processIds.size) {
+    const { processProvider } = await import('./discovery/process.js');
+    providers.set('process', processProvider(transportFor, id => processIds.has(id) && targetExists(id)));
+  }
   if (discoveryDemo) providers.set('fixture', {
     retryInterrupted: true,
     run: async (id: string) => {
       if (!targetExists(id)) throw new Error('Demo target unavailable');
     },
   });
-  const jobs = new DiscoveryJobs(db, providers);
   const { approvedProbeUrls, createEndpointProbe } = await import('./discovery/endpoint-probe.js');
   const probeUrls = approvedProbeUrls(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_TEST_URLS);
   const probe = probeUrls.size ? createEndpointProbe(probeUrls) : undefined;
+  const httpIds = discoveryAllowlist(discoveryDemo ? undefined : process.env.VMCC_DISCOVERY_HTTP_TARGETS,
+    () => console.warn('[discovery] HTTP identification disabled: VMCC_DISCOVERY_HTTP_TARGETS must contain registered VM IDs separated by commas.'));
+  if (probe && httpIds.size) {
+    const { DiscoveryInventory } = await import('./discovery/inventory.js');
+    const { httpIdentificationProvider } = await import('./discovery/http-identification.js');
+    const inventory = new DiscoveryInventory(db);
+    providers.set('http', httpIdentificationProvider(id => inventory.approvedEndpoints(id, probeUrls), probe,
+      id => httpIds.has(id) && targetExists(id)));
+  }
+  const jobs = new DiscoveryJobs(db, providers);
   wakeDiscovery = () => { void jobs.drain().catch(() => console.error('[discovery] worker failed')); };
   app.use('/api/discovery', discoveryRouter(jobs, targetExists, wakeDiscovery, () => ({
     mode: discoveryDemo ? 'demo' : 'ssh',
     targets: vms.list().filter(vm => targetExists(vm.id)).map(({ id, name }) => ({
-      id, name, providers: ['platform', 'systemd', 'docker'].filter(provider => jobs.providerApplies(provider, id)),
+      id, name, providers: ['platform', 'systemd', 'docker', 'network', 'process', 'http'].filter(provider => jobs.providerApplies(provider, id)),
     })),
   }), probe, registry));
 }

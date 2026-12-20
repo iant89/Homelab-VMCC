@@ -5,6 +5,9 @@ import { discoveryBrowserUrl } from '../../../shared/discovery-url.js';
 // Keep the first provider contract narrow: no arbitrary command output, URLs,
 // or credentials. Each resource kind explicitly defines its detected fields.
 const atom = z.string().regex(/^[A-Za-z0-9_.@:-]{1,64}$/);
+const maxEndpointSources = 50;
+export type ApprovedEndpoint = { url: string; resourceIds: number[] };
+export const processName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.:@+\/-]{0,63}$/);
 const observation = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('platform'),
@@ -24,6 +27,36 @@ const observation = z.discriminatedUnion('kind', [
       image: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:@/\[\]-]{0,511}$/),
       state: atom,
       ports: z.string().max(4096).regex(/^[A-Za-z0-9 .,:/\[\]>-]*$/),
+    }).strict(),
+  }).strict(),
+  z.object({
+    kind: z.literal('network-interface'),
+    nativeKey: z.string().regex(/^[A-Za-z0-9_.@:-]{1,64}$/),
+    detected: z.object({ operState: atom, addresses: z.string().max(8192).regex(/^[0-9a-f.:/, ]*$/) }).strict(),
+  }).strict(),
+  z.object({
+    kind: z.literal('network-listener'),
+    nativeKey: z.string().regex(/^[A-Za-z0-9_.*%:-]{1,128}$/),
+    detected: z.object({
+      protocol: z.enum(['tcp', 'udp']), state: atom,
+      address: z.string().regex(/^[A-Za-z0-9_.*%:-]{1,112}$/),
+      port: z.string().regex(/^[1-9][0-9]{0,4}$/).refine(port => Number(port) <= 65535),
+    }).strict(),
+  }).strict(),
+  z.object({
+    kind: z.literal('process-group'),
+    nativeKey: processName,
+    detected: z.object({ taskName: processName, instances: z.string().regex(/^[1-9][0-9]{0,4}$/) }).strict(),
+  }).strict(),
+  z.object({
+    kind: z.literal('http-endpoint'),
+    sourceResourceIds: z.array(z.number().int().safe().positive()).max(maxEndpointSources).optional(),
+    nativeKey: z.string().max(2048).refine(value => discoveryBrowserUrl(value) === value),
+    detected: z.object({
+      outcome: z.enum(['responded', 'redirect', 'timeout', 'unreachable', 'busy']),
+      status: z.string().regex(/^(?:[1-9][0-9]{2}|unknown)$/),
+      serverHint: z.enum(['nginx', 'apache', 'caddy', 'lighttpd', 'microsoft-iis', 'envoy', 'unknown']),
+      confidence: z.enum(['low', 'none']),
     }).strict(),
   }).strict(),
 ]);
@@ -66,10 +99,35 @@ export class DiscoveryInventory {
     const insert = this.db.prepare(`INSERT INTO observations
       (resource_id, job_id, position, name, detected_json, observed_at)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (resource_id, job_id, position) DO NOTHING`);
+    const link = this.db.prepare(`INSERT INTO observation_endpoint_sources (resource_id, job_id, position, source_resource_id)
+      SELECT ?, ?, ?, id FROM resources WHERE id = ? AND target_id = ? AND kind <> 'http-endpoint'`);
     for (const row of rows) {
       const id = Number(resource.get(stage.targetId, stage.providerId, row.kind, row.nativeKey, now, now)?.id);
-      insert.run(id, stage.jobId, stage.position, row.kind === 'docker-container' ? row.detected.containerName : row.nativeKey, JSON.stringify(row.detected), now);
+      const saved = insert.run(id, stage.jobId, stage.position, row.kind === 'docker-container' ? row.detected.containerName : row.nativeKey, JSON.stringify(row.detected), now);
+      if (saved.changes && row.kind === 'http-endpoint' && row.sourceResourceIds?.length) {
+        if (stage.providerId !== 'http') throw new Error('Endpoint source links require HTTP provider provenance');
+        for (const source of new Set(row.sourceResourceIds)) {
+          if (!link.run(id, stage.jobId, stage.position, source, stage.targetId).changes) throw new Error('Invalid endpoint source resource');
+        }
+      }
     }
+  }
+
+  approvedEndpoints(targetId: string, allowed: ReadonlySet<string>): ApprovedEndpoint[] {
+    const urls = [...allowed];
+    if (!urls.length) return [];
+    const endpoints = this.db.prepare(`SELECT DISTINCT e.url FROM resource_endpoints e
+      JOIN resources r ON r.id = e.resource_id
+      WHERE r.target_id = ? AND r.kind <> 'http-endpoint' AND e.url IN (${urls.map(() => '?').join(',')})
+      ORDER BY e.url LIMIT 9`).all(targetId, ...urls);
+    const sources = this.db.prepare(`SELECT r.id FROM resource_endpoints e JOIN resources r ON r.id = e.resource_id
+      WHERE e.url = ? AND r.target_id = ? AND r.kind <> 'http-endpoint' ORDER BY r.id LIMIT ?`);
+    return endpoints.map(row => {
+      const url = String(row.url);
+      const resourceIds = sources.all(url, targetId, maxEndpointSources + 1).map(source => Number(source.id));
+      if (resourceIds.length > maxEndpointSources) throw new Error('Endpoint source limit exceeded');
+      return { url, resourceIds };
+    });
   }
 
   setOverrides(jobId: string, resourceId: number, overrides: ResourceOverrides): boolean {
@@ -91,6 +149,16 @@ export class DiscoveryInventory {
   }
 
   forJob(jobId: string) {
+    const sources = new Map<string, { resourceId: number; kind: string; nativeKey: string }[]>();
+    const links = this.db.prepare(`SELECT l.resource_id, l.position, r.id, r.kind, r.native_key
+      FROM observation_endpoint_sources l JOIN resources r ON r.id = l.source_resource_id
+      WHERE l.job_id = ? ORDER BY l.position, l.resource_id, r.id`).all(jobId);
+    for (const row of links) {
+      const key = `${row.position}:${row.resource_id}`;
+      let items = sources.get(key);
+      if (!items) { items = []; sources.set(key, items); }
+      items.push({ resourceId: Number(row.id), kind: String(row.kind), nativeKey: String(row.native_key) });
+    }
     return this.db.prepare(`SELECT r.id AS resource_id, r.target_id, r.provider_id, r.kind,
         r.native_key, o.position, o.name, o.detected_json, o.observed_at, v.display_name, v.notes, e.url
       FROM observations o JOIN resources r ON r.id = o.resource_id
@@ -106,6 +174,7 @@ export class DiscoveryInventory {
           notes: typeof row.notes === 'string' ? row.notes : null,
           endpointUrl: typeof row.url === 'string' ? discoveryBrowserUrl(row.url) : null,
         },
+        endpointSources: sources.get(`${row.position}:${row.resource_id}`) ?? [],
         detected: JSON.parse(String(row.detected_json)) as Observation['detected'],
       }));
   }

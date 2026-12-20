@@ -7,7 +7,14 @@ export function DiscoveryPage() {
   const [config, setConfig] = useState<Targets>();
   const [target, setTarget] = useState('');
   const [docker, setDocker] = useState(false);
-  const dockerAvailable = config?.targets.find(vm => vm.id === target)?.providers?.includes('docker');
+  const [network, setNetwork] = useState(false);
+  const [processes, setProcesses] = useState(false);
+  const [http, setHttp] = useState(false);
+  const availableProviders = config?.targets.find(vm => vm.id === target)?.providers ?? [];
+  const dockerAvailable = availableProviders.includes('docker');
+  const networkAvailable = availableProviders.includes('network');
+  const processesAvailable = availableProviders.includes('process');
+  const httpAvailable = availableProviders.includes('http');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [jobId, setJobId] = useState('');
@@ -33,7 +40,12 @@ export function DiscoveryPage() {
     setBusy(true);
     setError('');
     try {
-      const { job } = await discoveryRequest<Detail>('/jobs', controller.signal, { targetId: target, providers: docker && dockerAvailable ? ['platform', 'systemd', 'docker'] : ['platform', 'systemd'] });
+      const providers = ['platform', 'systemd'];
+      if (docker && dockerAvailable) providers.push('docker');
+      if (network && networkAvailable) providers.push('network');
+      if (processes && processesAvailable) providers.push('process');
+      if (http && httpAvailable) providers.push('http');
+      const { job } = await discoveryRequest<Detail>('/jobs', controller.signal, { targetId: target, providers });
       setJobId(job.id);
       setVersion(count => count + 1);
     } catch (err) {
@@ -50,12 +62,18 @@ export function DiscoveryPage() {
     {config?.mode === 'demo' && <p role="status"><strong>Demo mode:</strong> Jobs use mock targets, not real SSH connections.</p>}
     {config && <form className="ssh-validation-controls" onSubmit={event => { event.preventDefault(); void start(); }}>
       <label htmlFor="discovery-target">Eligible target</label>
-      <select id="discovery-target" value={target} disabled={busy || !config.targets.length} onChange={event => { setTarget(event.target.value); setDocker(false); }}>
+      <select id="discovery-target" value={target} disabled={busy || !config.targets.length} onChange={event => { setTarget(event.target.value); setDocker(false); setNetwork(false); setProcesses(false); setHttp(false); }}>
         {!config.targets.length && <option value="">No eligible targets</option>}
         {config.targets.map(vm => <option key={vm.id} value={vm.id}>{vm.name} ({vm.id})</option>)}
       </select>
       {dockerAvailable && <label><input type="checkbox" checked={docker} disabled={busy}
         onChange={event => setDocker(event.target.checked)} /> Include Docker containers</label>}
+      {networkAvailable && <label><input type="checkbox" checked={network} disabled={busy}
+        onChange={event => setNetwork(event.target.checked)} /> Include local interfaces and listeners</label>}
+      {processesAvailable && <label><input type="checkbox" checked={processes} disabled={busy}
+        onChange={event => setProcesses(event.target.checked)} /> Include process names and counts</label>}
+      {httpAvailable && <label><input type="checkbox" checked={http} disabled={busy}
+        onChange={event => setHttp(event.target.checked)} /> Identify saved, approved HTTP endpoints</label>}
       <button type="submit" disabled={busy || !target}>{busy ? 'Submitting…' : 'Start discovery'}</button>
     </form>}
     {!config && !error && <p role="status">Loading discovery configuration…</p>}
